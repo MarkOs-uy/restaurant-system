@@ -77,6 +77,12 @@ class Restaurant(Base):
         cascade="all, delete"
     )
 
+    printers = relationship(
+        "Printer",
+        back_populates="restaurant",
+        cascade="all, delete"
+    )
+
     categories = relationship(
         "Category",
         back_populates="restaurant",

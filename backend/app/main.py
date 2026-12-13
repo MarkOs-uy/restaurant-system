@@ -3,6 +3,8 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy import text
 
+from threading import Thread
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,6 +20,7 @@ from datetime import datetime, timezone
 from app import models
 from app.services.event_worker import EventWorker
 from app.services.event_cleanup import EventCleanup
+from app.services.print_worker import PrintWorker
 from app.db.session import engine
 from app.events.redis_listener import redis_event_listener
 
@@ -27,11 +30,20 @@ from app.scheduler.backup_jobs import register_jobs
 # routers
 from app.routers import tables, orders, products, cash_register, category, order_items
 from app.routers import layout, system_settings, stations, auth, users, kitchen, reports, backups
+from app.routers import printers, print_jobs
 
 from app.domain.errors.base import DomainError
+from app.domain.errors.error_codes import ErrorCode
 from app.websocket import ws
 from app.core.config import CORS_ORIGINS
 from app.core.redis import redis_client
+
+from app.infrastructure.printing.printer_factory import (
+    PrinterFactory,
+)
+from app.infrastructure.printing.network_policy import (
+    PrinterNetworkPolicy,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,51 +56,223 @@ logger = logging.getLogger("app.main")
 # Configuración del ciclo de vida de la aplicación.
 # --------------------------------------------------------------------------------------
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(
+    app: FastAPI,
+) -> AsyncGenerator[None, None]:
+
     logger.info("Backend arrancando...")
 
-    # Event worker
-    worker = EventWorker()
-    worker_task = asyncio.create_task(worker.run())
-    logger.info("Event worker iniciado")
+    worker_task = None
 
-    # Redis listener
-    redis_task = asyncio.create_task(redis_event_listener())
-    logger.info("Redis listener iniciado")
+    redis_task = None
 
-    # Event cleanup
-    cleanup = EventCleanup(interval_seconds=3600)
-    cleanup_task = asyncio.create_task(cleanup.run())
-    logger.info("Event cleanup iniciado")
+    cleanup_task = None
 
-    # Scheduler
-    logger.info("Iniciando scheduler...")
-    register_jobs()
-    scheduler.start()
-    logger.info("Scheduler iniciado")
+    print_worker = None
+
+    print_thread = None
+
+    scheduler_started = False
+
+    app.state.print_worker_enabled = False
+
+    app.state.print_worker = None
+
+    app.state.print_thread = None
 
     try:
+
+        # -------------------------------------------------
+        # Event worker
+        # -------------------------------------------------
+
+        worker = EventWorker()
+
+        worker_task = asyncio.create_task(
+            worker.run()
+        )
+
+        logger.info("Event worker iniciado")
+
+        # -------------------------------------------------
+        # Redis listener
+        # -------------------------------------------------
+
+        redis_task = asyncio.create_task(
+            redis_event_listener()
+        )
+
+        logger.info("Redis listener iniciado")
+
+        # -------------------------------------------------
+        # Event cleanup
+        # -------------------------------------------------
+
+        cleanup = EventCleanup(
+            interval_seconds=3600
+        )
+
+        cleanup_task = asyncio.create_task(
+            cleanup.run()
+        )
+
+        logger.info("Event cleanup iniciado")
+
+        # -------------------------------------------------
+        # Scheduler
+        # -------------------------------------------------
+
+        logger.info("Iniciando scheduler...")
+
+        register_jobs()
+
+        scheduler.start()
+
+        scheduler_started = True
+
+        logger.info("Scheduler iniciado")
+
+        # -------------------------------------------------
+        # Print worker
+        # -------------------------------------------------
+
+        print_worker_enabled = (
+            os.getenv(
+                "PRINT_WORKER_ENABLED",
+                "false",
+            ).strip().lower()
+            in {"true", "1", "yes"}
+        )
+
+        app.state.print_worker_enabled = (
+            print_worker_enabled
+        )
+
+        if print_worker_enabled:
+
+            network_policy = (
+                PrinterNetworkPolicy.from_env()
+            )
+
+            printer_factory = PrinterFactory(
+                network_policy=network_policy,
+            )
+
+            print_worker = PrintWorker(
+                printer_factory=printer_factory,
+            )
+
+            print_thread = Thread(
+                target=print_worker.run,
+                name="MarchaPrintWorker",
+                daemon=False,
+            )
+
+            app.state.print_worker = print_worker
+
+            app.state.print_thread = print_thread
+
+            print_thread.start()
+
+            logger.info(
+                "Print worker iniciado id=%s",
+                print_worker.worker_id,
+            )
+
+        else:
+
+            logger.info(
+                "Print worker deshabilitado "
+                "por configuración"
+            )
+
         yield
+
     finally:
+
         logger.info("Backend apagándose...")
 
+        # -------------------------------------------------
+        # Solicitar detención del trabajador de impresión
+        # -------------------------------------------------
+
+        if print_worker is not None:
+
+            print_worker.stop()
+
+        # -------------------------------------------------
         # Detener scheduler
-        scheduler.shutdown(wait=False)
-        logger.info("Scheduler detenido")
+        # -------------------------------------------------
 
-        redis_task.cancel()
-        worker_task.cancel()
-        cleanup_task.cancel()
+        if scheduler_started:
 
-        await asyncio.gather(
-            redis_task,
-            worker_task,
-            cleanup_task,
-            return_exceptions=True,
+            scheduler.shutdown(wait=False)
+
+            logger.info("Scheduler detenido")
+
+        # -------------------------------------------------
+        # Cancelar trabajadores asíncronos
+        # -------------------------------------------------
+
+        tasks = [
+            task
+            for task in (
+                redis_task,
+                worker_task,
+                cleanup_task,
+            )
+            if task is not None
+        ]
+
+        for task in tasks:
+
+            task.cancel()
+
+        if tasks:
+
+            await asyncio.gather(
+                *tasks,
+                return_exceptions=True,
+            )
+
+        logger.info(
+            "Trabajadores asíncronos detenidos"
         )
-        logger.info("Redis listener detenido")
-        logger.info("Event worker detenido")
-        logger.info("Event cleanup detenido")
+
+        # -------------------------------------------------
+        # Esperar apagado del trabajador de impresión
+        # -------------------------------------------------
+
+        if (
+            print_thread is not None
+            and print_thread.ident is not None
+        ):
+
+            logger.info(
+                "Esperando finalización del print worker..."
+            )
+
+            await asyncio.to_thread(
+                print_thread.join,
+                30.0,
+            )
+
+            if print_thread.is_alive():
+
+                logger.critical(
+                    "Print worker did not stop "
+                    "within shutdown timeout"
+                )
+
+                raise RuntimeError(
+                    "Print worker shutdown timeout"
+                )
+
+            else:
+
+                logger.info(
+                    "Print worker detenido correctamente"
+                )
 
 # --------------------------------------------------------------------------------------
 # Aplicación FastAPI.
@@ -131,7 +315,8 @@ app.include_router(users.router, prefix="/api")
 app.include_router(ws.router)
 app.include_router(layout.router, prefix="/api")
 app.include_router(system_settings.router, prefix="/api")
-
+app.include_router(printers.router, prefix="/api")
+app.include_router(print_jobs.router, prefix="/api")
 # --------------------------------------------------------------------------------------
 # Endpoints del sistema.
 # --------------------------------------------------------------------------------------
@@ -187,9 +372,49 @@ def get_latest_backup() -> dict:
         }
 
 
+def get_print_worker_health(app: FastAPI) -> dict:
+
+    enabled = getattr(
+        app.state,
+        "print_worker_enabled",
+        False,
+    )
+
+    if not enabled:
+
+        return {
+            "enabled": False,
+            "status": "disabled",
+        }
+
+    worker = getattr(
+        app.state,
+        "print_worker",
+        None,
+    )
+
+    thread = getattr(
+        app.state,
+        "print_thread",
+        None,
+    )
+
+    if worker is None or thread is None:
+
+        return {
+            "enabled": True,
+            "status": "error",
+            "reason": "worker_not_initialized",
+        }
+
+    return worker.monitor.snapshot(
+        thread_alive=thread.is_alive(),
+    )
+
+
 @app.get("/health")
 @app.get("/api/health")
-async def health():
+async def health(request: Request):
     database_ok = False
     redis_ok = False
 
@@ -221,21 +446,63 @@ async def health():
     backup = get_latest_backup()
 
     # -------------------------------------------------------------------------
-    # Estado general del servicio
+    # Estado del trabajador de impresión
     # -------------------------------------------------------------------------
+
+    printing = get_print_worker_health(
+        request.app
+    )
+
+    # -------------------------------------------------------------------------
+    # Estado general del backend
+    # -------------------------------------------------------------------------
+
     healthy = database_ok and redis_ok
 
+    if not healthy:
+
+        operational_status = "error"
+
+    elif printing["status"] in {
+        "error",
+        "degraded",
+        "stalled",
+        "starting",
+    }:
+
+        operational_status = "degraded"
+
+    else:
+
+        operational_status = "ok"
+
     payload = {
-        "status": "ok" if healthy else "error",
+
+        "status": (
+            "ok" if healthy else "error"
+        ),
+
+        "operational_status": operational_status,
+
         "service": "restaurant-pos",
+
         "version": "1.0.0",
+
         "database": {
-            "status": "ok" if database_ok else "error",
+            "status": (
+                "ok" if database_ok else "error"
+            ),
         },
+
         "redis": {
-            "status": "ok" if redis_ok else "error",
+            "status": (
+                "ok" if redis_ok else "error"
+            ),
         },
+
         "backup": backup,
+
+        "printing": printing,
     }
 
     return JSONResponse(
@@ -243,19 +510,67 @@ async def health():
         content=payload,
     )
 
+
+# -------------------------------------------------------
+# Estados HTTP específicos del subsistema de impresión
+# -------------------------------------------------------
+
+PRINT_JOB_HTTP_STATUS = {
+
+    ErrorCode.PRINT_JOB_NOT_FOUND.value: 404,
+
+    ErrorCode.PRINTER_NOT_FOUND.value: 404,
+
+    ErrorCode.PERMISSION_DENIED.value: 403,
+
+    ErrorCode.PRINT_JOB_INVALID_STATUS.value: 409,
+
+    ErrorCode.PRINT_JOB_ACTION_STATE_CONFLICT.value: 409,
+
+    ErrorCode.PRINT_JOB_ACTION_IDEMPOTENCY_CONFLICT.value: 409,
+
+    ErrorCode.PRINT_JOB_ATTEMPTS_EXHAUSTED.value: 409,
+
+    ErrorCode.PRINT_JOB_ATTEMPTS_LIMIT_EXCEEDED.value: 409,
+
+    ErrorCode.PRINTER_INACTIVE.value: 409,
+
+    ErrorCode.PRINT_JOB_INVALID_PAYLOAD.value: 409,
+
+    ErrorCode.PRINT_JOB_ACTION_BUSY.value: 503,
+
+    ErrorCode.PRINT_JOB_ACTION_TIMEOUT.value: 503,
+}
+
+
 # --------------------------------------------------------------------------------------
 # Manejadores globales de excepciones.
 # --------------------------------------------------------------------------------------
 @app.exception_handler(DomainError)
-async def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
+async def domain_error_handler(
+    request: Request,
+    exc: DomainError,
+) -> JSONResponse:
+
     logger.warning("%s: %s", exc.code, exc.message,)
+    error_code = (
+        exc.code.value
+        if isinstance(exc.code, ErrorCode)
+        else exc.code
+    )
+    status_code = 400
+    request_path = request.scope.get("path","",)
+    if (request_path == "/api/print-jobs"
+        or request_path.startswith("/api/print-jobs/")
+    ):
+        status_code = PRINT_JOB_HTTP_STATUS.get(error_code, 400,)
     return JSONResponse(
-        status_code=400,
+        status_code=status_code,
         content={
-            "error": exc.code,
+            "error": error_code,
             "detail": exc.message,
-            "context": exc.context
-        }
+            "context": exc.context,
+        },
     )
 
 @app.exception_handler(Exception)

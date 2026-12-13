@@ -6,7 +6,7 @@ services:
       - ./backend/.env
     restart: always
     ports:
-      - "5432:5432"    
+      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
@@ -14,6 +14,7 @@ services:
   backend:
     build: ./backend
     restart: unless-stopped
+    stop_grace_period: 60s
     depends_on:
       - db
       - redis
@@ -24,8 +25,13 @@ services:
     volumes:
       - ./backend:/app
       - ./backups:/backups
+      - printer_locks:/printer-locks
     environment:
       BACKUP_DIR: /backups
+      PRINT_WORKER_ENABLED: "false"
+      PRINTER_LOCK_DIR: /printer-locks
+      PRINTER_ALLOWED_NETWORKS: "192.168.1.151/32"
+      PRINTER_ALLOWED_PORTS: "9100"
 
 
   backup:
@@ -66,3 +72,4 @@ services:
 
 volumes:
   postgres_data:
+  printer_locks:

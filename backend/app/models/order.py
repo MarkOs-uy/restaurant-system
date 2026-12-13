@@ -10,7 +10,8 @@ from sqlalchemy import (
     Enum, 
     Index, 
     Identity,
-    Text
+    Text,
+    UniqueConstraint
 )
 from sqlalchemy.sql import func
 from app.db.base_class import Base
@@ -79,7 +80,19 @@ class Order(Base):
         default=lambda: str(uuid.uuid4())
     )    
     __table_args__ = (
-        Index("ix_orders_restaurant_status", "restaurant_id", "status"),
+
+        Index(
+            "ix_orders_restaurant_status",
+            "restaurant_id",
+            "status",
+        ),
+
+        UniqueConstraint(
+            "restaurant_id",
+            "id",
+            name="uq_order_restaurant_id",
+        ),
+
     )
     table = relationship("Table", back_populates="orders")
     restaurant = relationship("Restaurant", back_populates="orders")

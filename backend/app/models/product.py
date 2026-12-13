@@ -1,4 +1,13 @@
-from sqlalchemy import Column, Integer, String, Numeric, Boolean, ForeignKey, UniqueConstraint, Identity
+from sqlalchemy import (
+    Column,
+    Integer, 
+    String, 
+    Numeric, 
+    Boolean, 
+    ForeignKey, 
+    UniqueConstraint, 
+    Identity
+)
 from app.db.base_class import Base
 from sqlalchemy.orm import relationship
 

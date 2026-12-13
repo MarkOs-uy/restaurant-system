@@ -61,6 +61,8 @@ class ErrorCode(str, Enum):
     STATION_NOT_FOUND = "station_not_found"
     STATION_NAME_ALREADY_EXISTS = "station_name_already_exists"
     INVALID_STATION_NAME = "invalid_station_name"
+    STATION_INVALID_CONFIGURATION = "station_invalid_configuration"
+    STATION_PRINTER_REQUIRED = "station_printer_required"
 
     # LAYOUT
     LAYOUT_BACKGROUND_INVALID_FORMAT = "layout_background_invalid_format"
@@ -95,3 +97,37 @@ class ErrorCode(str, Enum):
     INVALID_TOKEN_PAYLOAD = "invalid_token_payload"
     USER_INACTIVE = "user_inactive"
     ROLE_MISMATCH = "role_mismatch"
+
+    # PRINTERS
+    PRINTER_NOT_FOUND = "printer_not_found"
+    PRINTER_NAME_ALREADY_EXISTS = "printer_name_already_exists"
+    PRINTER_INVALID_CONFIGURATION = "printer_invalid_configuration"
+    PRINTER_INACTIVE = "printer_inactive"
+    PRINTER_HOST_NOT_ALLOWED = "printer_host_not_allowed"
+    PRINTER_CONNECTION_FAILED = "printer_connection_failed"
+    PRINTER_PRINT_FAILED = "printer_print_failed"
+    PRINTER_UNSUPPORTED_DRIVER = "printer_unsupported_driver"
+    PRINTER_BUSY = "printer_busy"
+    PRINTER_LOCK_FAILED = "printer_lock_failed"
+    PRINTER_HAS_UNRESOLVED_JOBS = "printer_has_unresolved_jobs"
+    PRINTER_HAS_PROCESSING_JOBS = "printer_has_processing_jobs"
+
+    # PRINT JOBS
+
+    PRINT_JOB_NOT_FOUND = "print_job_not_found"
+    PRINT_JOB_INVALID_PAYLOAD = "print_job_invalid_payload"
+    PRINT_JOB_IDEMPOTENCY_CONFLICT = "print_job_idempotency_conflict"
+    PRINT_JOB_INVALID_STATUS = "print_job_invalid_status"
+    PRINT_JOB_CLAIM_LOST = "print_job_claim_lost"
+    PRINT_JOB_ATTEMPTS_EXHAUSTED = "print_job_attempts_exhausted"
+    PRINT_JOB_PROCESSING_ERROR = "print_job_processing_error"
+    PRINT_JOB_DELIVERY_UNCERTAIN = "print_job_delivery_uncertain"
+    PRINT_JOB_ABANDONED = "print_job_abandoned"
+    PRINT_JOB_RECOVERY_CONFLICT = "print_job_recovery_conflict"
+    PRINT_JOB_DATABASE_UNAVAILABLE = "print_job_database_unavailable"
+    PRINT_JOB_ACTION_IDEMPOTENCY_CONFLICT = "print_job_action_idempotency_conflict"
+    PRINT_JOB_ACTION_STATE_CONFLICT = "print_job_action_state_conflict"
+    PRINT_JOB_DUPLICATE_RISK_NOT_ACKNOWLEDGED = "print_job_duplicate_risk_not_acknowledged"
+    PRINT_JOB_ATTEMPTS_LIMIT_EXCEEDED = "print_job_attempts_limit_exceeded"
+    PRINT_JOB_ACTION_BUSY = "print_job_action_busy"
+    PRINT_JOB_ACTION_TIMEOUT = "print_job_action_timeout"

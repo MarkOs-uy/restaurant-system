@@ -121,7 +121,8 @@ def update_station(
     response_model=StationResponse,
     status_code=status.HTTP_200_OK,
     summary="Alternar estado de estación",
-    description="Alterna el estado de una estación específica del restaurante autenticado."
+    description="Alterna el estado de una estación específica del restaurante autenticado.",
+    deprecated=True,
 )
 def toggle_station(
     station_id: int,
@@ -129,3 +130,51 @@ def toggle_station(
     service: StationService = Depends(get_station_service)
 ):
     return service.toggle_station(user.restaurant_id, station_id)
+
+# ----------------------------------------------------------------------------------------------------
+# Activar estación
+# ----------------------------------------------------------------------------------------------------
+
+@router.patch(
+    "/{station_id}/activate",
+    response_model=StationResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Activar estación",
+)
+def activate_station(
+    station_id: int,
+    user: User = Depends(admin_only),
+    service: StationService = Depends(
+        get_station_service
+    ),
+):
+
+    return service.set_station_active(
+        restaurant_id=user.restaurant_id,
+        station_id=station_id,
+        active=True,
+    )
+
+# ----------------------------------------------------------------------------------------------------
+# Desactivar estación
+# ----------------------------------------------------------------------------------------------------
+
+@router.patch(
+    "/{station_id}/deactivate",
+    response_model=StationResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Desactivar estación",
+)
+def deactivate_station(
+    station_id: int,
+    user: User = Depends(admin_only),
+    service: StationService = Depends(
+        get_station_service
+    ),
+):
+
+    return service.set_station_active(
+        restaurant_id=user.restaurant_id,
+        station_id=station_id,
+        active=False,
+    )

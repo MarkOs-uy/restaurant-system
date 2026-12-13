@@ -65,6 +65,12 @@ class User(Base):
             "username",
             name="uq_user_username_per_restaurant"
         ),
+
+        UniqueConstraint(
+            "restaurant_id",
+            "id",
+            name="uq_user_restaurant_id",
+        ),
     )
 
     restaurant = relationship(
