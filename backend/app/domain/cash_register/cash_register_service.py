@@ -163,7 +163,13 @@ class CashRegisterService:
             CashRegister.is_open == True
         )
         if for_update:
-            query = query.with_for_update()
+            query = (
+                query
+                .populate_existing()
+                .with_for_update(
+                    of=CashRegister
+                )
+            )
         cash_register = query.first()
         if not cash_register:
             raise DomainError(
@@ -171,7 +177,43 @@ class CashRegisterService:
                 ErrorCode.CASH_REGISTER_NOT_OPEN
             )
         return cash_register
-    
+
+    # -------------------------------------------------------
+    # Bloquear una caja específica y comprobar que sigue abierta
+    # -------------------------------------------------------
+
+    def get_cash_register_for_update(
+        self,
+        restaurant_id: int,
+        cash_register_id: int,
+    ) -> CashRegister:
+
+        cash_register = (
+            self.db.query(CashRegister)
+            .filter(
+                CashRegister.id == cash_register_id,
+                CashRegister.restaurant_id == restaurant_id,
+            )
+            .populate_existing()
+            .with_for_update(of=CashRegister)
+            .first()
+        )
+
+        if (
+            cash_register is None
+            or not cash_register.is_open
+        ):
+
+            raise DomainError(
+                "Cash register is not open",
+                ErrorCode.CASH_REGISTER_NOT_OPEN,
+                context={
+                    "cash_register_id": cash_register_id,
+                },
+            )
+
+        return cash_register
+
     # --------------------------------------------------------------------------------
     # Cerrar caja
     # --------------------------------------------------------------------------------

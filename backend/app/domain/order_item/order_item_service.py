@@ -1,7 +1,6 @@
 import logging
 
 from datetime import datetime, timezone
-from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
@@ -12,8 +11,6 @@ from app.domain.errors.error_codes import ErrorCode
 from app.domain.events.websocket import WSEvent
 
 from app.services.event_service import EventService
-
-from app.utils.money import money
 
 from app.models.order_item import OrderItem, OrderItemStatus
 from app.models.user import User, UserRole
@@ -148,10 +145,9 @@ class OrderItemService:
                     "to": new_status.value
                 }
             )
-        item.status = new_status
         previous_status = order.status
-        new_order_status = (order_service._calculate_order_status(order))
-        order_service._set_status(order, new_order_status)
+        item.status = new_status
+        order_service._recalculate_status(order)
         return previous_status
 
     # -------------------------
@@ -164,22 +160,40 @@ class OrderItemService:
         user: User
     ) -> OrderItem:
 
-        if new_status == OrderItemStatus.CANCELLED:
+        if new_status == OrderItemStatus.SENT:
+
             raise DomainError(
-                "La cancelación de items debe realizarse mediante la operación específica de cancelación",
-                ErrorCode.INVALID_OPERATION
+                (
+                    "El envío de items a producción debe "
+                    "realizarse mediante la operación "
+                    "específica de envío a cocina"
+                ),
+                ErrorCode.INVALID_OPERATION,
+                context={
+                    "item_id": item_id,
+                },
             )
 
-        item = self._get_item(
-            item_id,
-            user.restaurant_id
-        )
+        if new_status == OrderItemStatus.CANCELLED:
 
+            raise DomainError(
+                (
+                    "La cancelación de items debe "
+                    "realizarse mediante la operación "
+                    "específica de cancelación"
+                ),
+                ErrorCode.INVALID_OPERATION,
+                context={
+                    "item_id": item_id,
+                },
+            )
+
+        order_service = OrderService(self.db)
+        item = order_service.get_item_for_update(
+            item_id=item_id,
+            restaurant_id=user.restaurant_id,
+        )
         order = item.order
-
-        order_service = OrderService(
-            self.db
-        )
 
         previous_status = (
             self._process_status_transition(
@@ -286,9 +300,11 @@ class OrderItemService:
         user: User
     ) -> OrderResponse:
 
-        item = self._get_item(
-            item_id,
-            user.restaurant_id
+        order_service = OrderService(self.db)
+
+        item = order_service.get_item_for_update(
+            item_id=item_id,
+            restaurant_id=user.restaurant_id,
         )
 
         order = item.order
@@ -326,64 +342,15 @@ class OrderItemService:
                 }
             )
 
-        order_service = OrderService(self.db)
-
         # --------------------------------------------------
-        # Validación financiera
-        #
-        # Cancelar el item reduce el subtotal y, por tanto,
-        # puede dejar inválido un descuento existente o hacer
-        # que lo ya pagado supere el nuevo total.
+        # Validación financiera de la cancelación
         # --------------------------------------------------
-        subtotal, _, total_paid, _ = (
-            order_service._calculate_totals(order)
-        )
 
-        item_amount = (
-            item.quantity * item.unit_price
-        )
+        subtotal, _, _, _ = (order_service._calculate_totals(order))
 
-        new_subtotal = (
-            subtotal - item_amount
-        )
+        new_subtotal = (subtotal - item.quantity * item.unit_price)
 
-        discount = (
-            order.discount or Decimal("0")
-        )
-
-        if discount > new_subtotal:
-            raise DomainError(
-                (
-                    "No se puede cancelar el item porque "
-                    "el descuento de la orden superaría "
-                    "el nuevo subtotal"
-                ),
-                ErrorCode.INVALID_OPERATION,
-                context={
-                    "item_id": item.id,
-                    "new_subtotal": money(new_subtotal),
-                    "discount": money(discount)
-                }
-            )
-
-        new_total = max(
-            new_subtotal - discount,
-            Decimal("0")
-        )
-
-        if total_paid > new_total:
-            raise DomainError(
-                (
-                    "No se puede cancelar el item porque "
-                    "el monto pagado superaría el nuevo total"
-                ),
-                ErrorCode.INVALID_OPERATION,
-                context={
-                    "item_id": item.id,
-                    "new_total": money(new_total),
-                    "total_paid": money(total_paid)
-                }
-            )
+        order_service._validate_subtotal_reduction(order, new_subtotal,)
 
         # --------------------------------------------------
         # Transición de estado.

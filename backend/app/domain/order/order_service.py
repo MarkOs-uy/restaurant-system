@@ -3,14 +3,26 @@ import logging
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
 
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import (
+    Session,
+    joinedload,
+    selectinload,
+)
 from sqlalchemy import func
 
-from app.domain.order.order_transitions import is_valid_order_transition
+from app.domain.order.order_transitions import (
+    is_valid_order_transition,
+    is_valid_derived_transition,
+)
 from app.domain.order.constants import ACTIVE_ORDER_STATUSES
+
 from app.domain.errors.base import DomainError
 from app.domain.errors.error_codes import ErrorCode
 from app.domain.events.websocket import WSEvent
+
+from app.domain.cash_register.cash_register_service import (
+    CashRegisterService,
+)
 
 from app.services.event_service import EventService
 
@@ -97,6 +109,55 @@ class OrderService:
         remaining = total - total_paid
         return subtotal, total, total_paid, remaining
 
+    # -------------------------------------------------------
+    # Validar el nuevo subtotal antes de reducir una orden
+    # -------------------------------------------------------
+
+    def _validate_subtotal_reduction(
+        self,
+        order: Order,
+        new_subtotal: Decimal,
+    ) -> None:
+
+        _, _, total_paid, _ = (
+            self._calculate_totals(order)
+        )
+
+        discount = order.discount or Decimal("0")
+
+        if new_subtotal < Decimal("0"):
+
+            raise DomainError(
+                "Invalid order subtotal",
+                ErrorCode.INVALID_OPERATION,
+            )
+
+        if discount > new_subtotal:
+
+            raise DomainError(
+                "Discount would exceed the new subtotal",
+                ErrorCode.INVALID_OPERATION,
+                context={
+                    "order_id": order.id,
+                    "discount": money(discount),
+                    "new_subtotal": money(new_subtotal),
+                },
+            )
+
+        new_total = new_subtotal - discount
+
+        if total_paid > new_total:
+
+            raise DomainError(
+                "Paid amount would exceed the new order total",
+                ErrorCode.INVALID_OPERATION,
+                context={
+                    "order_id": order.id,
+                    "total_paid": money(total_paid),
+                    "new_total": money(new_total),
+                },
+            )
+
     # -------------------------
     # Calcular estado de la orden basado en estados de los items
     # -------------------------
@@ -145,6 +206,39 @@ class OrderService:
         order.status = new_status
         return True
 
+    # -------------------------------------------------------
+    # Recalcular el estado derivado de los items
+    # -------------------------------------------------------
+
+    def _recalculate_status(
+        self,
+        order: Order,
+    ) -> bool:
+
+        new_status = self._calculate_order_status(order)
+
+        if order.status == new_status:
+            return False
+
+        if not is_valid_derived_transition(
+            order.status,
+            new_status,
+        ):
+            raise DomainError(
+                "Invalid derived order status transition",
+                ErrorCode.INVALID_TRANSITION,
+                context={
+                    "order_id": order.id,
+                    "from": order.status.value,
+                    "to": new_status.value,
+                },
+            )
+
+        order.status = new_status
+
+        return True
+
+
     # -------------------------
     # Obtener orden por id
     # -------------------------
@@ -165,6 +259,114 @@ class OrderService:
                 ErrorCode.ORDER_NOT_FOUND
             )
         return order
+
+    # -------------------------------------------------------
+    # Obtener y bloquear una orden para modificarla
+    # -------------------------------------------------------
+
+    def get_order_for_update(self, order_id: int, restaurant_id: int,) -> Order:
+
+        locked_id = (
+            self.db.query(Order.id)
+            .filter(
+                Order.id == order_id,
+                Order.restaurant_id == restaurant_id,
+            )
+            .with_for_update(of=Order)
+            .scalar()
+        )
+
+        if locked_id is None:
+
+            raise DomainError(
+                "Order not found",
+                ErrorCode.ORDER_NOT_FOUND,
+                context={
+                    "order_id": order_id,
+                },
+            )
+
+        order = (
+            self.db.query(Order)
+            .options(
+                selectinload(Order.items).joinedload(
+                    OrderItem.product
+                ),
+                selectinload(Order.payments),
+                joinedload(Order.table),
+            )
+            .filter(
+                Order.id == locked_id,
+                Order.restaurant_id == restaurant_id,
+            )
+            .populate_existing()
+            .one()
+        )
+
+        return order
+
+    # -------------------------------------------------------
+    # Obtener un item bloqueando primero su orden
+    # -------------------------------------------------------
+
+    def get_item_for_update(
+        self,
+        item_id: int,
+        restaurant_id: int,
+    ) -> OrderItem:
+
+        order_id = (
+            self.db.query(OrderItem.order_id)
+            .join(
+                Order,
+                Order.id == OrderItem.order_id,
+            )
+            .filter(
+                OrderItem.id == item_id,
+                OrderItem.restaurant_id == restaurant_id,
+                Order.restaurant_id == restaurant_id,
+            )
+            .scalar()
+        )
+
+        if order_id is None:
+
+            raise DomainError(
+                "Item not found",
+                ErrorCode.ITEM_NOT_FOUND,
+                context={
+                    "item_id": item_id,
+                },
+            )
+
+        order = self.get_order_for_update(
+            order_id=order_id,
+            restaurant_id=restaurant_id,
+        )
+
+        item = next(
+            (
+                candidate
+                for candidate in order.items
+                if (
+                    candidate.id == item_id
+                    and candidate.restaurant_id == restaurant_id
+                )
+            ),
+            None,
+        )
+
+        if item is None:
+
+            raise DomainError(
+                "Item not found",
+                ErrorCode.ITEM_NOT_FOUND,
+                context={
+                    "item_id": item_id,
+                },
+            )
+
+        return item
 
     # -------------------------------------------------------------------------------------------------
     # Devolver orden con items, pagos, subtotal, descuento, totales y remanentes
@@ -224,6 +426,10 @@ class OrderService:
     # Aplicar descuento a la orden
     # -------------------------
     def apply_discount(self, order: Order, discount: Decimal) -> OrderResponse:
+        order = self.get_order_for_update(
+            order_id=order.id,
+            restaurant_id=order.restaurant_id,
+        )
         if order.status == OrderStatus.CLOSED:
             raise DomainError(
                 "Cannot apply discount to closed order",
@@ -233,6 +439,11 @@ class OrderService:
             raise DomainError(
                 "Cannot apply discount to cancelled order",
                 ErrorCode.INVALID_OPERATION
+            )
+        if not discount.is_finite() or discount < Decimal("0"):
+            raise DomainError(
+                "Discount must be a finite non-negative amount",
+                ErrorCode.INVALID_OPERATION,
             )
         discount = discount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         subtotal, _, total_paid, _ = self._calculate_totals(order)
@@ -274,6 +485,10 @@ class OrderService:
     # Crear / agregar items
     # -------------------------
     def add_item(self, order: Order, data: OrderItemCreate) -> OrderResponse:
+        order = self.get_order_for_update(
+            order_id=order.id,
+            restaurant_id=order.restaurant_id,
+        )
         if order.status == OrderStatus.CLOSED:
             raise DomainError(
                 "Cannot add items to closed order",
@@ -306,15 +521,16 @@ class OrderService:
             )
         
         previous_status = order.status
-        notes = (data.notes.strip() if data.notes else None)
+        notes = (data.notes or "").strip() or None
 
         existing_item = (
             self.db.query(OrderItem)
             .filter(
+                OrderItem.restaurant_id == order.restaurant_id,
                 OrderItem.order_id == order.id,
                 OrderItem.product_id == product.id,
                 OrderItem.status == OrderItemStatus.PENDING,
-                OrderItem.notes == notes
+                OrderItem.notes == notes,
             )
             .first()
         )
@@ -324,17 +540,15 @@ class OrderService:
         else:
             item = OrderItem(
                 restaurant_id=order.restaurant_id,
-                order_id=order.id,
-                product_id=product.id,
+                product=product,
                 quantity=data.quantity,
                 unit_price=product.price,
                 status=OrderItemStatus.PENDING,
-                notes=data.notes
+                notes=notes,
             )
-            self.db.add(item)        
+            order.items.append(item)
         self.db.flush()
-        new_status = self._calculate_order_status(order)
-        self._set_status(order, new_status)
+        self._recalculate_status(order)
         # =========================
         # 🔔 EVENTOS
         # =========================
@@ -386,33 +600,13 @@ class OrderService:
         return {"order_id": order.id}
 
     # -------------------------
-    # Actualizar estado de la orden
-    # -------------------------
-    def update_status(self, order: Order, new_status: OrderStatus) -> OrderResponse:
-        if order.status == new_status:
-            return self.to_order_response(order)
-        previous_status = order.status
-        if self._set_status(order, new_status):
-            logger.info(
-                "Estado de orden actualizado order_id=%s from=%s to=%s",
-                order.id, previous_status.value, new_status.value
-            )
-            for role in [UserRole.ADMIN, UserRole.WAITER]:
-                self.events.emit(
-                    restaurant_id=order.restaurant_id,
-                    event_type=WSEvent.ORDER_STATUS_CHANGED,
-                    payload={"order_id": order.id, "status": new_status.value},
-                    target="role",
-                    target_id=role.value
-                )
-            self.db.commit()
-            self.db.refresh(order)
-        return self.to_order_response(order)
-
-    # -------------------------
     # Enviar a cocina
     # -------------------------
     def send_to_kitchen(self, order: Order) -> OrderResponse:
+        order = self.get_order_for_update(
+            order_id=order.id,
+            restaurant_id=order.restaurant_id,
+        )
         if order.status == OrderStatus.CLOSED:
             raise DomainError("Order is closed", ErrorCode.ORDER_ALREADY_CLOSED)
         
@@ -426,7 +620,7 @@ class OrderService:
         if not pending_items:
             raise DomainError(
                 "No pending items to send",
-                ErrorCode.NO_PENDING_ITEMS_TO_SEND
+                ErrorCode.NOT_PENDING_ITEMS_TO_SEND
             )
         previous_status = order.status
 
@@ -436,8 +630,7 @@ class OrderService:
         for item in pending_items:
             item.status = OrderItemStatus.SENT
 
-        new_status = self._calculate_order_status(order)
-        self._set_status(order, new_status)
+        self._recalculate_status(order)
 
         logger.info(
             "Orden enviada a cocina order_id=%s r=%s",
@@ -467,20 +660,33 @@ class OrderService:
         # --------------------------------------------------
         # Notificar cambio de estado de la orden
         # --------------------------------------------------
-        if order.status != previous_status:
-            for role in [
-                UserRole.ADMIN,
-                UserRole.WAITER
-            ]:
+        for role in [
+            UserRole.ADMIN,
+            UserRole.WAITER,
+            UserRole.CASHIER,
+        ]:
+
+            self.events.emit(
+                restaurant_id=order.restaurant_id,
+                event_type=WSEvent.ORDER_UPDATED,
+                payload={
+                    "order_id": order.id,
+                },
+                target="role",
+                target_id=role.value,
+            )
+
+            if order.status != previous_status:
+
                 self.events.emit(
                     restaurant_id=order.restaurant_id,
                     event_type=WSEvent.ORDER_STATUS_CHANGED,
                     payload={
                         "order_id": order.id,
-                        "status": order.status.value
+                        "status": order.status.value,
                     },
                     target="role",
-                    target_id=role.value
+                    target_id=role.value,
                 )
         # --------------------------------------------------
         # Un único commit:
@@ -500,20 +706,42 @@ class OrderService:
     # Agregar pago
     # -------------------------
     def add_payment(self, order: Order, data: PaymentCreate) -> Payment:
-        from app.domain.cash_register.cash_register_service import CashRegisterService
+        restaurant_id = order.restaurant_id
+        order_id = order.id
+        # ---------------------------------------------------
+        # Primero bloquear la caja.
+        # ---------------------------------------------------
+        cash_service = CashRegisterService(self.db)
+        cash_register = cash_service.get_open_cash_register(
+            restaurant_id,
+            for_update=True,
+        )
+        # ---------------------------------------------------
+        # Después bloquear y recargar la orden.
+        # ---------------------------------------------------
+        order = self.get_order_for_update(
+            order_id=order_id,
+            restaurant_id=restaurant_id,
+        )
         if order.status == OrderStatus.CLOSED:
             raise DomainError(
                 "Order already closed",
-                ErrorCode.ORDER_ALREADY_CLOSED
+                ErrorCode.ORDER_ALREADY_CLOSED,
             )
         if order.status == OrderStatus.CANCELLED:
             raise DomainError(
                 "Order already cancelled",
-                ErrorCode.ORDER_ALREADY_CANCELLED
+                ErrorCode.ORDER_ALREADY_CANCELLED,
             )
-        cash_service = CashRegisterService(self.db)
-        cash_register = cash_service.get_open_cash_register(order.restaurant_id)
-        subtotal, total, total_paid, remaining = self._calculate_totals(order)
+        if data.amount <= Decimal("0"):
+            raise DomainError(
+                "Payment amount must be greater than zero",
+                ErrorCode.INVALID_OPERATION,
+            )
+        subtotal, total, total_paid, remaining = (
+            self._calculate_totals(order)
+        )
+
         if data.amount > remaining:
             raise DomainError(
                 "Payment exceeds remaining balance",
@@ -555,18 +783,54 @@ class OrderService:
     # Borrar pago
     # -------------------------
     def delete_payment(self, restaurant_id: int, payment_id: int):
-        payment = (
-            self.db.query(Payment)
+        payment_reference = (
+            self.db.query(
+                Payment.order_id,
+                Payment.cash_register_id,
+            )
             .filter(
                 Payment.id == payment_id,
-                Payment.restaurant_id == restaurant_id
+                Payment.restaurant_id == restaurant_id,
             )
             .first()
         )
+        if payment_reference is None:
 
-        if not payment:
-            raise DomainError("Pago no encontrado", ErrorCode.PAYMENT_NOT_FOUND)
-
+            raise DomainError(
+                "Pago no encontrado",
+                ErrorCode.PAYMENT_NOT_FOUND,
+            )
+        order_id = payment_reference.order_id
+        cash_register_id = payment_reference.cash_register_id
+        # Primero bloquear la caja original del pago.
+        CashRegisterService(
+            self.db
+        ).get_cash_register_for_update(
+            restaurant_id=restaurant_id,
+            cash_register_id=cash_register_id,
+        )
+        # Después bloquear la orden.
+        order = self.get_order_for_update(
+            order_id=order_id,
+            restaurant_id=restaurant_id,
+        )
+        # Volver a localizar el pago después de los bloqueos.
+        payment = next(
+            (
+                p for p in order.payments
+                if (
+                    p.id == payment_id
+                    and p.restaurant_id == restaurant_id
+                    and p.cash_register_id == cash_register_id
+                )
+            ),
+            None,
+        )
+        if payment is None:
+            raise DomainError(
+                "Pago no encontrado",
+                ErrorCode.PAYMENT_NOT_FOUND,
+            )
         if payment.order.status == OrderStatus.CLOSED:
             raise DomainError(
                 "Cannot delete payment from closed order",
@@ -608,6 +872,10 @@ class OrderService:
     # Cerrar orden
     # -------------------------
     def close_order(self, order: Order) -> OrderResponse:
+        order = self.get_order_for_update(
+            order_id=order.id,
+            restaurant_id=order.restaurant_id,
+        )
         if order.status == OrderStatus.CLOSED:
             raise DomainError("La orden ya está cerrada", ErrorCode.ORDER_ALREADY_CLOSED)
         if order.status == OrderStatus.CANCELLED:
@@ -676,7 +944,10 @@ class OrderService:
                     "order_id": order.id
                 }
             )
-
+        order = self.get_order_for_update(
+            order_id=order.id,
+            restaurant_id=order.restaurant_id,
+        )
         # --------------------------------------------------
         # Estados finales
         # --------------------------------------------------
@@ -876,20 +1147,10 @@ class OrderService:
         order_id: int,
         item_id: int,
     ) -> OrderResponse:
-        item = (
-            self.db.query(OrderItem)
-            .filter(
-                OrderItem.id == item_id,
-                OrderItem.restaurant_id == restaurant_id
-            )
-            .first()
+        item = self.get_item_for_update(
+            item_id=item_id,
+            restaurant_id=restaurant_id,
         )
-        if not item:
-            raise DomainError(
-                "Item no encontrado",
-                ErrorCode.ITEM_NOT_FOUND,
-                context={"item": item_id}
-            )
         if item.order_id != order_id:
             raise DomainError(
                 "Item no pertenece a la orden",
@@ -907,12 +1168,27 @@ class OrderService:
             )
 
         order = item.order
-        previous_status = order.status
+        if order.status == OrderStatus.CLOSED:
 
-        self.db.delete(item)
+            raise DomainError(
+                "Order already closed",
+                ErrorCode.ORDER_ALREADY_CLOSED,
+            )
+
+        if order.status == OrderStatus.CANCELLED:
+
+            raise DomainError(
+                "Order already cancelled",
+                ErrorCode.ORDER_ALREADY_CANCELLED,
+            )
+        previous_status = order.status
+        subtotal, _, _, _ = self._calculate_totals(order)
+        new_subtotal = (subtotal - item.quantity * item.unit_price)
+        self._validate_subtotal_reduction(order, new_subtotal,)
+
+        order.items.remove(item)
         self.db.flush()
-        new_status = self._calculate_order_status(order)
-        self._set_status(order, new_status)
+        self._recalculate_status(order)
         logger.info("Item eliminado order_id=%s item_id=%s", order_id, item_id)
 
         # 🔔 EVENTO
@@ -954,34 +1230,97 @@ class OrderService:
         self,
         restaurant_id: int,
         item_id: int,
-        quantity: int
+        quantity: int,
     ) -> OrderResponse:
-        item = (
-            self.db.query(OrderItem)
-            .join(Order)
-            .filter(
-                OrderItem.id == item_id,
-                Order.restaurant_id == restaurant_id
-            )
-            .first()
+
+        item = self.get_item_for_update(
+            item_id=item_id,
+            restaurant_id=restaurant_id,
         )
-        if not item:
-            raise DomainError("order item not found", ErrorCode.ITEM_NOT_FOUND)
+
         order = item.order
+
+        if order.status == OrderStatus.CLOSED:
+            raise DomainError(
+                "Order already closed",
+                ErrorCode.ORDER_ALREADY_CLOSED,
+            )
+
+        if order.status == OrderStatus.CANCELLED:
+            raise DomainError(
+                "Order already cancelled",
+                ErrorCode.ORDER_ALREADY_CANCELLED,
+            )
+
         if item.status != OrderItemStatus.PENDING:
             raise DomainError(
-                "cannot modify item already sent to kitchen",
-                ErrorCode.ITEM_ALREADY_SENT
+                "Cannot modify item already sent to kitchen",
+                ErrorCode.ITEM_ALREADY_SENT,
             )
+
         if quantity <= 0:
             return self.delete_order_item(
-                restaurant_id,
-                item.order_id,
-                item.id
+                restaurant_id=restaurant_id,
+                order_id=order.id,
+                item_id=item.id,
             )
+
+        if quantity < item.quantity:
+
+            subtotal, _, _, _ = (
+                self._calculate_totals(order)
+            )
+
+            new_subtotal = (
+                subtotal
+                - item.quantity * item.unit_price
+                + quantity * item.unit_price
+            )
+
+            self._validate_subtotal_reduction(
+                order,
+                new_subtotal,
+            )
+
+        previous_status = order.status
+
         item.quantity = quantity
-        new_status = self._calculate_order_status(order)
-        self._set_status(order, new_status)
+
+        self._recalculate_status(order)
+
+        for role in (
+            UserRole.ADMIN,
+            UserRole.WAITER,
+            UserRole.CASHIER,
+        ):
+
+            self.events.emit(
+                restaurant_id=restaurant_id,
+                event_type=WSEvent.ORDER_UPDATED,
+                payload={
+                    "order_id": order.id,
+                },
+                target="role",
+                target_id=role.value,
+            )
+
+            if order.status != previous_status:
+
+                self.events.emit(
+                    restaurant_id=restaurant_id,
+                    event_type=WSEvent.ORDER_STATUS_CHANGED,
+                    payload={
+                        "order_id": order.id,
+                        "status": order.status.value,
+                    },
+                    target="role",
+                    target_id=role.value,
+                )
+
+        self.db.flush()
+
+        response = self.to_order_response(order)
+
         self.db.commit()
-        self.db.refresh(order)
-        return self.to_order_response(order)
+
+        return response
