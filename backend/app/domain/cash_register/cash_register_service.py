@@ -6,6 +6,11 @@ from sqlalchemy import func
 
 from app.domain.errors.base import DomainError
 from app.domain.errors.error_codes import ErrorCode
+from app.domain.cash_register.cash_register_lock import acquire_cash_register_lifecycle_lock
+from app.domain.cash_register.money_validation import (
+    validate_money_amount,
+    validate_money_result,
+)
 
 from app.core.serialization import decimal_dict_to_float
 
@@ -123,12 +128,8 @@ class CashRegisterService:
         user_id: int,
         opening_amount: Decimal
     ) -> CashRegister:
-        if opening_amount < Decimal("0"):
-            raise DomainError(
-                "opening amount must be greater than or equal to zero",
-                ErrorCode.INVALID_OPERATION,
-                context={"opening_amount": money(opening_amount)}
-            )
+        opening_amount = validate_money_amount(opening_amount, allow_zero=True, field="opening_amount")
+        acquire_cash_register_lifecycle_lock(self.db, restaurant_id, exclusive=True,)
         existing = self.db.query(CashRegister).filter(
             CashRegister.restaurant_id == restaurant_id,
             CashRegister.is_open == True
@@ -181,7 +182,6 @@ class CashRegisterService:
     # -------------------------------------------------------
     # Bloquear una caja específica y comprobar que sigue abierta
     # -------------------------------------------------------
-
     def get_cash_register_for_update(
         self,
         restaurant_id: int,
@@ -223,12 +223,15 @@ class CashRegisterService:
         user_id: int,
         data: CashRegisterClose
     ) -> CashRegisterCloseOut:
-        if data.counted_cash < Decimal("0"):
-            raise DomainError(
-                "counted cash must be greater than or equal to zero",
-                ErrorCode.CASH_REGISTER_INVALID_COUNT,
-                context={"counted_cash": money(data.counted_cash)}
-            )
+        try:
+            counted_cash = validate_money_amount(data.counted_cash, allow_zero=True, field="counted_cash")
+        except DomainError as exc:
+            raise DomainError(str(exc), ErrorCode.CASH_REGISTER_INVALID_COUNT,
+                context={
+                    "field": "counted_cash",
+                },
+            ) from exc
+        acquire_cash_register_lifecycle_lock(self.db, restaurant_id, exclusive=True,)
         cash_register = self.get_open_cash_register(
             restaurant_id,
             for_update=True
@@ -245,16 +248,12 @@ class CashRegisterService:
         total_sales, transactions_count, orders_count, average_ticket = self._calculate_sales(
             cash_register.id
         )
-        payment_breakdown = self._calculate_payment_breakdown(
-            cash_register.id
-        )
+        payment_breakdown = self._calculate_payment_breakdown(cash_register.id)
         cash_sales = payment_breakdown.get(
             PaymentMethod.CASH.value,
             Decimal("0")
         )
-        cash_in, cash_out = self._calculate_cash_movements(
-            cash_register.id
-        )
+        cash_in, cash_out = self._calculate_cash_movements(cash_register.id)
         expected_cash = (
             cash_register.opening_amount
             + cash_sales
@@ -268,7 +267,31 @@ class CashRegisterService:
             - cash_out
         )
 
-        difference = data.counted_cash - expected_cash
+        difference = counted_cash - expected_cash
+
+        # --------------------------------------------------
+        # Validar capacidad de almacenamiento de los resultados
+        # --------------------------------------------------
+
+        total_sales = validate_money_result(
+            total_sales,
+            field="total_sales",
+        )
+
+        expected_cash = validate_money_result(
+            expected_cash,
+            field="expected_cash",
+        )
+
+        closing_amount = validate_money_result(
+            closing_amount,
+            field="closing_amount",
+        )
+
+        difference = validate_money_result(
+            difference,
+            field="difference",
+        )
 
         cash_register.closed_at = func.now()
         cash_register.closed_by_id = user_id
@@ -276,15 +299,16 @@ class CashRegisterService:
         cash_register.total_sales = total_sales
         cash_register.closing_amount = closing_amount
         cash_register.expected_cash = expected_cash
-        cash_register.counted_cash = data.counted_cash
+        cash_register.counted_cash = counted_cash
         cash_register.difference = difference
         cash_register.payments_snapshot = decimal_dict_to_float(payment_breakdown)
-        logger.info("Caja cerrada r=%s user=%s difference=%s", restaurant_id, user_id, difference)
-        self.db.commit()
-        return CashRegisterCloseOut(
+
+        self.db.flush()
+
+        response = CashRegisterCloseOut(
             message="Caja cerrada",
             opening_amount=cash_register.opening_amount,
-            closing_amount=cash_register.closing_amount,
+            closing_amount=closing_amount,
             total_sales=total_sales,
             orders_count=orders_count,
             transactions_count=transactions_count,
@@ -293,9 +317,17 @@ class CashRegisterService:
             cash_in=cash_in,
             cash_out=cash_out,
             expected_cash=expected_cash,
-            counted_cash=data.counted_cash,
-            difference=difference
+            counted_cash=counted_cash,
+            difference=difference,
         )
+        self.db.commit()
+        logger.info(
+            "Caja cerrada r=%s user=%s difference=%s",
+            restaurant_id,
+            user_id,
+            difference,
+        )
+        return response
 
     # --------------------------------------------------------------------------------
     # Devolver caja registradora actual

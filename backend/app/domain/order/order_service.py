@@ -19,10 +19,9 @@ from app.domain.order.constants import ACTIVE_ORDER_STATUSES
 from app.domain.errors.base import DomainError
 from app.domain.errors.error_codes import ErrorCode
 from app.domain.events.websocket import WSEvent
-
-from app.domain.cash_register.cash_register_service import (
-    CashRegisterService,
-)
+from app.domain.cash_register.cash_register_lock import acquire_cash_register_lifecycle_lock
+from app.domain.cash_register.money_validation import validate_money_amount
+from app.domain.cash_register.cash_register_service import CashRegisterService
 
 from app.services.event_service import EventService
 
@@ -620,8 +619,8 @@ class OrderService:
     # -------------------------
     # Agregar producto a la mesa (crear orden si no existe)
     # -------------------------
-
     def add_product_to_order(self, restaurant_id: int, table_id: int, data: OrderItemCreate,) -> dict[str, int]:
+        acquire_cash_register_lifecycle_lock(self.db, restaurant_id, exclusive=False,)
         # --------------------------------------------------
         # Bloquear la mesa antes de buscar la orden activa.
         # --------------------------------------------------
@@ -761,6 +760,7 @@ class OrderService:
     def add_payment(self, order: Order, data: PaymentCreate) -> Payment:
         restaurant_id = order.restaurant_id
         order_id = order.id
+        amount = validate_money_amount(data.amount, field="payment_amount")
         # ---------------------------------------------------
         # Primero bloquear la caja.
         # ---------------------------------------------------
@@ -786,29 +786,22 @@ class OrderService:
                 "Order already cancelled",
                 ErrorCode.ORDER_ALREADY_CANCELLED,
             )
-        if data.amount <= Decimal("0"):
-            raise DomainError(
-                "Payment amount must be greater than zero",
-                ErrorCode.INVALID_OPERATION,
-            )
-        subtotal, total, total_paid, remaining = (
-            self._calculate_totals(order)
-        )
+        subtotal, total, total_paid, remaining = (self._calculate_totals(order))
 
-        if data.amount > remaining:
+        if amount > remaining:
             raise DomainError(
                 "Payment exceeds remaining balance",
                 ErrorCode.PAYMENT_EXCEEDS_REMAINING,
                 context={
-                    "amount": money(data.amount),
+                    "amount": money(amount),
                     "remaining": money(remaining)
                 }
             )
-        logger.info("Pago agregado order_id=%s amount=%s method=%s", order.id, data.amount, data.method)
+        logger.info("Pago agregado order_id=%s amount=%s method=%s", order.id, amount, data.method)
         payment = Payment(
             order_id=order.id,
             restaurant_id=order.restaurant_id,
-            amount=data.amount,
+            amount=amount,
             method=data.method,
             cash_register_id=cash_register.id
         )
@@ -817,7 +810,7 @@ class OrderService:
             self.events.emit(
                 restaurant_id=order.restaurant_id,
                 event_type=WSEvent.PAYMENT_ADDED,
-                payload={"order_id": order.id, "amount": money(data.amount), "method": data.method},
+                payload={"order_id": order.id, "amount": money(amount), "method": data.method},
                 target="role",
                 target_id=role.value
             )

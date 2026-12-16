@@ -6,7 +6,9 @@ from sqlalchemy import (
     ForeignKey,
     Boolean,
     JSON,
-    Identity
+    Identity,
+    Index,
+    text
 )
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -103,4 +105,13 @@ class CashRegister(Base):
         "CashMovement",
         back_populates="cash_register",
         cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_open_cash_register_per_restaurant",
+            "restaurant_id",
+            unique=True,
+            postgresql_where=text("is_open IS TRUE"),
+        ),
     )
