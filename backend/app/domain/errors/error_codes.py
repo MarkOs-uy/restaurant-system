@@ -27,6 +27,7 @@ class ErrorCode(str, Enum):
     # TABLES
     TABLE_NOT_FOUND = "table_not_found"
     TABLE_NUMBER_ALREADY_EXISTS = "table_number_already_exists"
+    TABLE_HAS_ACTIVE_ORDER = "table_has_active_order"
 
     # PAYMENTS
     PAYMENT_NOT_FOUND = "payment_not_found"

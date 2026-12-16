@@ -11,6 +11,7 @@ from sqlalchemy import (
     Index, 
     Identity,
     Text,
+    text,
     UniqueConstraint
 )
 from sqlalchemy.sql import func
@@ -91,6 +92,22 @@ class Order(Base):
             "restaurant_id",
             "id",
             name="uq_order_restaurant_id",
+        ),
+
+        Index(
+            "uq_active_order_per_table",
+            "restaurant_id",
+            "table_id",
+            unique=True,
+            postgresql_where=text(
+                "status IN ("
+                "'DRAFT', "
+                "'OPEN', "
+                "'SENT', "
+                "'IN_PROGRESS', "
+                "'READY'"
+                ")"
+            ),
         ),
 
     )

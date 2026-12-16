@@ -82,16 +82,20 @@ class OrderService:
     # -------------------------
     # Obtener orden activa por mesa
     # -------------------------
-    def _get_active_order(self, restaurant_id: int, table_id: int) -> Order:
-        return (
+    
+    def _get_active_order(self, restaurant_id: int, table_id: int, for_update: bool = False,) -> Order | None:
+        query = (
             self.db.query(Order)
             .filter(
                 Order.restaurant_id == restaurant_id,
                 Order.table_id == table_id,
-                Order.status.in_(ACTIVE_ORDER_STATUSES)
+                Order.status.in_(ACTIVE_ORDER_STATUSES),
             )
-            .first()
         )
+        if for_update:
+            query = (query.populate_existing().with_for_update(of=Order))
+        return query.one_or_none()
+
 
     # -------------------------
     # Calcular totales de la orden
@@ -582,22 +586,71 @@ class OrderService:
         return self.to_order_response(order)
 
     # -------------------------
-    # Agregar producto a la mesa (crear orden si no existe)
+    # Obtener mesa bloqueando para actualizar
     # -------------------------
-    def add_product_to_order(self, restaurant_id: int, table_id: int, data: OrderItemCreate):
-        table = self.db.query(Table).filter(Table.id == table_id, Table.restaurant_id == restaurant_id).first()
-        if not table:
+    def _get_table_for_update(self, restaurant_id: int, table_id: int,) -> Table:
+        table = (
+            self.db.query(Table)
+            .filter(
+                Table.id == table_id,
+                Table.restaurant_id == restaurant_id,
+            )
+            .populate_existing()
+            .with_for_update(of=Table)
+            .one_or_none()
+        )
+        if table is None:
             raise DomainError(
                 "Table not found",
-                ErrorCode.TABLE_NOT_FOUND
+                ErrorCode.TABLE_NOT_FOUND,
+                context={
+                    "table_id": table_id,
+                },
             )
-        order = self._get_active_order(restaurant_id, table_id)
-        if not order:
-            order = Order(table_id=table_id, restaurant_id=restaurant_id, status=OrderStatus.OPEN)
+        if not table.active:
+            raise DomainError(
+                "Cannot add products to an inactive table",
+                ErrorCode.INVALID_OPERATION,
+                context={
+                    "table_id": table_id,
+                },
+            )
+        return table
+
+    # -------------------------
+    # Agregar producto a la mesa (crear orden si no existe)
+    # -------------------------
+
+    def add_product_to_order(self, restaurant_id: int, table_id: int, data: OrderItemCreate,) -> dict[str, int]:
+        # --------------------------------------------------
+        # Bloquear la mesa antes de buscar la orden activa.
+        # --------------------------------------------------
+        table = self._get_table_for_update(restaurant_id=restaurant_id, table_id=table_id,)
+        # --------------------------------------------------
+        # Buscar y bloquear la orden activa, si existe.
+        # --------------------------------------------------
+        order = self._get_active_order(restaurant_id=restaurant_id, table_id=table.id, for_update=True,)
+        # --------------------------------------------------
+        # Crear orden solamente si no existe ninguna activa.
+        # --------------------------------------------------
+        if order is None:
+            order = Order(
+                table_id=table.id,
+                restaurant_id=restaurant_id,
+                status=OrderStatus.OPEN,
+            )
             self.db.add(order)
             self.db.flush()
-        item = self.add_item(order, data)
-        return {"order_id": order.id}
+        order_id = order.id
+
+        # --------------------------------------------------
+        # Agregar el producto.
+        #
+        # add_item() realiza el commit de toda la operación:
+        # mesa, orden, item y eventos Outbox.
+        # --------------------------------------------------
+        self.add_item(order=order, data=data,)
+        return {"order_id": order_id,}
 
     # -------------------------
     # Enviar a cocina

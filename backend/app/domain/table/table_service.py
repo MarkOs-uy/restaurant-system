@@ -55,22 +55,40 @@ class TableService:
 
     # -------------------------
     # Devolver mesa
-    # -------------------------        
-    def _get_table(self, restaurant_id: int, table_id: int, active_only: bool = False) -> Table:
-        query = self.db.query(Table).filter(
-            Table.id == table_id,
-            Table.restaurant_id == restaurant_id
-        )
+    # -------------------------            
+    def _get_table(self, restaurant_id: int, table_id: int, active_only: bool = False, for_update: bool = False,) -> Table:
+        query = (self.db.query(Table).filter(Table.id == table_id, Table.restaurant_id == restaurant_id,))
         if active_only:
             query = query.filter(Table.active.is_(True))
-        table = query.first()
-        if not table:
-            raise DomainError(
-                "Table not found",
-                code=ErrorCode.TABLE_NOT_FOUND,
-                context={"table_id": table_id}
-            )
+        if for_update:
+            query = (query.populate_existing().with_for_update(of=Table))
+        table = query.one_or_none()
+        if table is None:
+            raise DomainError("Table not found", ErrorCode.TABLE_NOT_FOUND, context={"table_id": table_id,},)
         return table
+
+    # -------------------------
+    # Asegurar que no haya orden activa para la mesa
+    # -------------------------   
+    def _ensure_no_active_order(self, restaurant_id: int, table_id: int,) -> None:
+        active_order_id = (
+            self.db.query(Order.id)
+            .filter(
+                Order.restaurant_id == restaurant_id,
+                Order.table_id == table_id,
+                Order.status.in_(ACTIVE_ORDER_STATUSES),
+            )
+            .scalar()
+        )
+        if active_order_id is not None:
+            raise DomainError(
+                "Cannot deactivate a table with an active order",
+                ErrorCode.TABLE_HAS_ACTIVE_ORDER,
+                context={
+                    "table_id": table_id,
+                    "order_id": active_order_id,
+                },
+            )
 
     # -------------------------
     # Listar mesas
@@ -191,8 +209,12 @@ class TableService:
     # Actualizar mesa
     # -------------------------
     def update_table(self, restaurant_id, table_id, data: TableUpdate) -> Table:
-        table = self._get_table(restaurant_id, table_id)
+        table = self._get_table(restaurant_id, table_id, for_update=True,)
         update_data = data.model_dump(exclude_unset=True)
+        if "active" in update_data:
+            raise DomainError(("Table activation and deactivation must use their specific operations"),
+                 ErrorCode.INVALID_OPERATION,
+            )
         new_number = update_data.get("number")
         if new_number is not None:
             if new_number <= 0:
@@ -250,22 +272,25 @@ class TableService:
 
     # -------------------------
     # Desactivar mesa
-    # -------------------------
-    def deactivate_table(self, restaurant_id, table_id) -> None:
-        table = self._get_table(restaurant_id, table_id, active_only=True)
-        logger.info("Mesa desactivada r=%s table_id=%s", restaurant_id, table_id)
+    # -------------------------   
+    def deactivate_table(self, restaurant_id: int, table_id: int,) -> None:
+        table = self._get_table(restaurant_id=restaurant_id, table_id=table_id, active_only=True, for_update=True,)
+        # La mesa permanece bloqueada mientras
+        # verificamos que no tenga una orden activa.
+        self._ensure_no_active_order(restaurant_id=restaurant_id, table_id=table_id,)
         table.active = False
-        self.events.emit(
-            restaurant_id=restaurant_id,
-            event_type=WSEvent.TABLE_DEACTIVATED,
-            payload={"table_id": table.id}
+        self.events.emit(restaurant_id=restaurant_id, event_type=WSEvent.TABLE_DEACTIVATED,
+            payload={
+                "table_id": table.id,
+            },
         )
         self.db.commit()
+        logger.info("Mesa desactivada r=%s table_id=%s", restaurant_id, table_id)
 
     # -------------------------
     # Activar mesa
     # -------------------------
-    def activate_table(self, restaurant_id, table_id) -> None:
+    def activate_table(self, restaurant_id, table_id, for_update=True,) -> None:
         table = self._get_table(restaurant_id, table_id)
         logger.info("Mesa activada r=%s table_id=%s", restaurant_id, table_id)
         table.active = True
