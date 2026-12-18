@@ -1,5 +1,6 @@
 from .table import Table
 from .order import Order
+from .order_dispatch import OrderDispatch
 from .product import Product
 from .order_item import OrderItem
 from .payment import Payment

@@ -1,5 +1,6 @@
 from decimal import Decimal
-from pydantic import Field
+from uuid import UUID
+from pydantic import Field, ConfigDict
 from app.models.order import OrderStatus
 from datetime import datetime
 from ..base import BaseSchema
@@ -29,3 +30,7 @@ class OrderCancel(BaseSchema):
         min_length=1,
         max_length=500
     )
+
+class OrderSendToKitchenRequest(BaseSchema):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
