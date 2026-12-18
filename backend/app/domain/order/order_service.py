@@ -388,7 +388,13 @@ class OrderService:
             items=[
                 OrderItemOut(
                     id=item.id,
-                    product_name=item.product.name,
+                    product_name=(
+                        item.product_name_snapshot
+
+                        if item.product_name_snapshot is not None
+
+                        else item.product.name
+                    ),
                     quantity=item.quantity,
                     unit_price=money(item.unit_price),
                     subtotal=money(item.quantity * item.unit_price),

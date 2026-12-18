@@ -175,8 +175,24 @@ def deliver(f,oid,iid):
 
 
 def events(f):
-    return run(lambda db:[(e.event_type,e.target,e.target_id,e.payload,e.status)
-                          for e in db.scalars(select(EventOutbox).where(EventOutbox.restaurant_id==f.rid)).all()])
+    return run(
+        lambda db: [
+            (
+                e.event_type,
+                e.target,
+                e.target_id,
+                e.payload,
+                e.status,
+            )
+            for e in db.scalars(
+                select(EventOutbox)
+                .where(
+                    EventOutbox.restaurant_id == f.rid
+                )
+                .order_by(EventOutbox.id)
+            ).all()
+        ]
+    )
 
 
 def controlled(f,oid,first,second,*,cash_id=None,expected=None):
