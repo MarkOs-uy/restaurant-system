@@ -13,11 +13,12 @@ from test_order_consistency import (
     seed, deliver, pay, state, events, OrderService, ErrorCode, CashRegisterService,
     CashRegister, Payment, PaymentMethod, PaymentCreate, Order, OrderStatus,
 )
-from test_active_order_consistency import empty, compete, add, active, new_table, close
+from test_active_order_consistency import empty, compete, add, active, new_table, close, direct
 from app.domain.cash_register.cash_register_lock import acquire_cash_register_lifecycle_lock
 from app.domain.cash_register.cash_movement_service import CashMovementService
 from app.models.cash_movement import CashMovement, CashMovementType
 from app.schemas.cash_register import CashRegisterOpen, CashRegisterClose, CashMovementCreate
+from app.schemas.order.order_item import OrderItemCreate
 
 INDEX = 'uq_open_cash_register_per_restaurant'
 IN = CashMovementType.CASH_IN
@@ -325,14 +326,76 @@ def response_rollback(f):
     assert snapshot(cid)==before and before['is_open']
     run(lambda db:shut(db,f,'100')); assert not snapshot(cid)['is_open']
 
+def create_draft(f):
+    with session() as db:
+        oid = direct(
+            db,
+            f,
+            OrderStatus.DRAFT,
+        )
+        db.commit()
+        return oid
+
+def add_to_draft(db, f, oid):
+    service = OrderService(db)
+    order = service.get_order(oid, f.rid,)
+    return service.add_item(
+        order,
+        OrderItemCreate(
+            product_id=f.product,
+            quantity=1,
+        ),
+    )
+
+def draft_before_cash_close(f):
+    cid = run(
+        lambda db: op(db, f)
+    )
+    oid = create_draft(f)
+    assert (state(f, oid).status == OrderStatus.DRAFT)
+    compete(
+        f,
+        lambda db: lifecycle(db, f, False),
+        lambda db: add_to_draft(db, f, oid),
+        lambda db: shut(db, f),
+        expected_error=(
+            ErrorCode.CASH_REGISTER_PENDING_ORDERS
+        ),
+    )
+    assert (state(f, oid).status == OrderStatus.OPEN)
+    assert len(state(f, oid).items) == 1
+    assert snapshot(cid)["is_open"]
+
+def cash_close_before_draft(f):
+    cid = run(
+        lambda db: op(db, f)
+    )
+    oid = create_draft(f)
+    assert (
+        state(f, oid).status
+        == OrderStatus.DRAFT
+    )
+    compete(
+        f,
+        lambda db: lifecycle(db, f),
+        lambda db: shut(db, f),
+        lambda db: add_to_draft(db, f, oid),
+    )
+    assert not snapshot(cid)["is_open"]
+    assert (
+        state(f, oid).status
+        == OrderStatus.OPEN
+    )
+    assert len(state(f, oid).items) == 1
 
 CASES=[('Apertura válida',opening),('Segunda apertura',duplicate_open),('Reapertura',reopen),('Índice directo',direct_duplicate),('Apertura concurrente',concurrent_open),('Restaurantes independientes',independent_restaurants),
  ('Pago cero',lambda f:invalid_payment(f,'0')),('Pago negativo',lambda f:invalid_payment(f,'-1')),('Pago precisión',lambda f:invalid_payment(f,'0.001')),('Pago rango',lambda f:invalid_payment(f,'100000000')),('Pago no finito',lambda f:invalid_payment(f,'NaN')),
  ('Apertura inválida',invalid_open),('Apertura cero',zero_open),('Conteo inválido',invalid_count),('Movimiento inválido',invalid_move),('Motivo vacío',lambda f:invalid_reason(f,'   ')),('Motivo largo',lambda f:invalid_reason(f,'x'*256)),
  ('Ingreso',lambda f:create_movement(f,IN)),('Retiro',lambda f:create_movement(f,OUT)),('Eliminar movimiento',delete_valid),('Movimiento histórico',delete_historical),('Aislamiento',isolation),
  ('Orden antes de cierre',order_first),('Cierre antes de orden',close_first_order),('Movimiento antes de cierre',move_first),('Cierre antes de movimiento',close_first_move),('Eliminar antes de cierre',delete_first),('Cierre antes de eliminar',close_first_delete),('Pago contra cierre',pay_vs_close),('Rollback advisory',rollback_lock),('Shared compatibles',shared_compatible),
- ('Efectivo esperado',lambda f:financial_result(f,'expected')),('Métodos',lambda f:financial_result(f,'methods')),('Faltante',lambda f:financial_result(f,'short')),('Sobrante',lambda f:financial_result(f,'over')),('Snapshot',lambda f:financial_result(f,'snapshot')),('Límite almacenamiento',storage_limit),('Rollback respuesta',response_rollback)]
-
+ ('Efectivo esperado',lambda f:financial_result(f,'expected')),('Métodos',lambda f:financial_result(f,'methods')),('Faltante',lambda f:financial_result(f,'short')),('Sobrante',lambda f:financial_result(f,'over')),('Snapshot',lambda f:financial_result(f,'snapshot')),('Límite almacenamiento',storage_limit),('Rollback respuesta',response_rollback),
+ ("Activar borrador antes de cierre", draft_before_cash_close,),
+ ("Cierre antes de activar borrador", cash_close_before_draft,),]
 
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--repeat',type=int,default=1); args=p.parse_args()

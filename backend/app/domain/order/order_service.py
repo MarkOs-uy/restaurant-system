@@ -488,6 +488,11 @@ class OrderService:
     # Crear / agregar items
     # -------------------------
     def add_item(self, order: Order, data: OrderItemCreate) -> OrderResponse:
+        acquire_cash_register_lifecycle_lock(
+            self.db,
+            order.restaurant_id,
+            exclusive=False,
+        )
         order = self.get_order_for_update(
             order_id=order.id,
             restaurant_id=order.restaurant_id,
