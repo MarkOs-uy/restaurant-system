@@ -163,6 +163,47 @@ class StationService:
         return printer
 
     # -------------------------------------------------------
+    # Validar canales de producción
+    # -------------------------------------------------------
+
+    @staticmethod
+    def _validate_production_channels(
+        screen_enabled: bool,
+        printer_enabled: bool,
+    ) -> None:
+
+        if not isinstance(screen_enabled, bool):
+
+            raise DomainError(
+                "Screen enabled must be a boolean",
+                code=ErrorCode.STATION_INVALID_CONFIGURATION,
+                context={
+                    "field": "screen_enabled",
+                },
+            )
+
+        if not isinstance(printer_enabled, bool):
+
+            raise DomainError(
+                "Printer enabled must be a boolean",
+                code=ErrorCode.STATION_INVALID_CONFIGURATION,
+                context={
+                    "field": "printer_enabled",
+                },
+            )
+
+        if not screen_enabled and not printer_enabled:
+
+            raise DomainError(
+                "At least one production channel is required",
+                code=ErrorCode.STATION_INVALID_CONFIGURATION,
+                context={
+                    "screen_enabled": screen_enabled,
+                    "printer_enabled": printer_enabled,
+                },
+            )
+
+    # -------------------------------------------------------
     # Validar configuración de impresión
     # -------------------------------------------------------
 
@@ -260,6 +301,13 @@ class StationService:
                     code=ErrorCode.STATION_PRINTER_REQUIRED,
                 ) from exc
 
+            if constraint == "ck_station_production_channel":
+
+                raise DomainError(
+                    "At least one production channel is required",
+                    code=ErrorCode.STATION_INVALID_CONFIGURATION,
+                ) from exc
+
             raise
 
         except SQLAlchemyError:
@@ -290,7 +338,6 @@ class StationService:
     # -------------------------------------------------------
     # Crear estación
     # -------------------------------------------------------
-
     def create_station(
         self,
         restaurant_id: int,
@@ -312,6 +359,19 @@ class StationService:
                 },
             )
 
+        # ---------------------------------------------------
+        # Validar modalidad de producción
+        # ---------------------------------------------------
+
+        self._validate_production_channels(
+            screen_enabled=data.screen_enabled,
+            printer_enabled=data.printer_enabled,
+        )
+
+        # ---------------------------------------------------
+        # Validar configuración de impresión
+        # ---------------------------------------------------
+
         self._validate_printer_configuration(
             restaurant_id=restaurant_id,
             printer_id=data.printer_id,
@@ -319,10 +379,15 @@ class StationService:
             require_active=True,
         )
 
+        # ---------------------------------------------------
+        # Crear estación
+        # ---------------------------------------------------
+
         station = ProductionStation(
             name=name,
             restaurant_id=restaurant_id,
             active=True,
+            screen_enabled=data.screen_enabled,
             printer_id=data.printer_id,
             printer_enabled=data.printer_enabled,
         )
@@ -364,7 +429,6 @@ class StationService:
     # -------------------------------------------------------
     # Actualizar estación
     # -------------------------------------------------------
-
     def update_station(
         self,
         restaurant_id: int,
@@ -382,7 +446,9 @@ class StationService:
             exclude_unset=True
         )
 
-        # No hay cambios que aplicar.
+        # ---------------------------------------------------
+        # No hay cambios que aplicar
+        # ---------------------------------------------------
 
         if not changes:
 
@@ -397,6 +463,11 @@ class StationService:
         name = changes.get(
             "name",
             station.name,
+        )
+
+        screen_enabled = changes.get(
+            "screen_enabled",
+            station.screen_enabled,
         )
 
         printer_id = changes.get(
@@ -432,45 +503,61 @@ class StationService:
                 )
 
         # ---------------------------------------------------
-        # Validar estado de impresión
+        # Validar modalidad resultante
         # ---------------------------------------------------
 
-        if printer_enabled is None:
-
-            raise DomainError(
-                "Printer enabled cannot be null",
-                code=ErrorCode.STATION_INVALID_CONFIGURATION,
-                context={
-                    "field": "printer_enabled",
-                },
-            )
+        self._validate_production_channels(
+            screen_enabled=screen_enabled,
+            printer_enabled=printer_enabled,
+        )
 
         # ---------------------------------------------------
-        # Determinar si se exige una impresora activa
+        # Detectar cambios efectivos
         # ---------------------------------------------------
 
         printer_changed = (
             printer_id != station.printer_id
         )
 
+        screen_changed = (
+            screen_enabled != station.screen_enabled
+        )
+
         enabling_requested = (
             changes.get("printer_enabled") is True
         )
 
-        require_active = (
-            printer_changed or enabling_requested
+        # ---------------------------------------------------
+        # Detectar transición al modo exclusivamente impreso
+        # ---------------------------------------------------
+
+        switching_to_print_only = (
+            screen_changed
+            and not screen_enabled
+            and printer_enabled
         )
 
         # ---------------------------------------------------
-        # Validar configuración de impresión
+        # Determinar si se exige una impresora activa
         # ---------------------------------------------------
 
-        printing_configuration_changed = (
+        require_active = (
+            printer_changed
+            or enabling_requested
+            or switching_to_print_only
+        )
+
+        # ---------------------------------------------------
+        # Determinar si se modificó la configuración
+        # ---------------------------------------------------
+
+        production_configuration_changed = (
             "printer_id" in changes
             or "printer_enabled" in changes
+            or screen_changed
         )
 
-        if printing_configuration_changed:
+        if production_configuration_changed:
 
             self._validate_printer_configuration(
                 restaurant_id=restaurant_id,
@@ -485,11 +572,14 @@ class StationService:
 
         station.name = name
 
+        station.screen_enabled = screen_enabled
+
         station.printer_id = printer_id
 
         station.printer_enabled = printer_enabled
 
         return self._commit(station)
+
 
     # -------------------------------------------------------
     # Establecer estado de una estación

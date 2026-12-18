@@ -15,6 +15,8 @@ class StationCreate(BaseSchema):
 
     name: str
 
+    screen_enabled: bool = True
+
     printer_id: int | None = Field(
         default=None,
         gt=0
@@ -34,6 +36,8 @@ class StationUpdate(BaseSchema):
     )
 
     name: str | None = None
+
+    screen_enabled: bool | None = None
 
     printer_id: int | None = Field(
         default=None,
@@ -65,6 +69,8 @@ class StationResponse(BaseSchema):
     name: str
 
     active: bool
+
+    screen_enabled: bool
 
     printer_id: int | None
 

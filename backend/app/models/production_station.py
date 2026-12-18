@@ -11,6 +11,7 @@ from sqlalchemy import (
     CheckConstraint,
     Identity,
     false,
+    true
 )
 
 from app.db.base_class import Base
@@ -39,6 +40,17 @@ class ProductionStation(Base):
         Boolean,
         nullable=False,
         default=True
+    )
+
+    # -------------------------------------------------------------------------
+    # Configuración de pantalla de producción
+    # -------------------------------------------------------------------------
+
+    screen_enabled = Column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=true(),
     )
 
     # -------------------------------------------------------------------------
@@ -77,6 +89,11 @@ class ProductionStation(Base):
         CheckConstraint(
             "NOT printer_enabled OR printer_id IS NOT NULL",
             name="ck_station_enabled_printer"
+        ),
+
+        CheckConstraint(
+            "screen_enabled OR printer_enabled",
+            name="ck_station_production_channel",
         ),
 
         UniqueConstraint(
