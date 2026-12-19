@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
+import toast from "react-hot-toast"
+
+import {
+  dispatchOrder,
+  getPendingDispatchOperation
+} from "../services/orderDispatch"
+
+import { handleApiError } from "../utils/handleApiError"
+import type { ApiError } from "../types/apiError"
 
 import { apiFetch } from "../api"
 import { wsService } from "../services/wsService"
@@ -11,7 +20,7 @@ import { showToast } from "../utils/showToast"
 
 import type {
   AddProductToTableResponse,
-  OrderDetail,
+  OrderDetail as OrderDetailData,
   RawOrderDetail
 } from "../types/order"
 
@@ -77,7 +86,7 @@ function hasOrderId(
  */
 function normalizeOrder(
   data: RawOrderDetail
-): OrderDetail {
+): OrderDetailData {
   return {
     ...data,
 
@@ -210,14 +219,45 @@ function getItemStatusColor(
   }
 }
 
+// Un identificador distinto crea una instancia nueva. Las respuestas
+// de la pantalla anterior no pueden modificar el estado de la nueva.
 export default function OrderDetail() {
   const { orderId, tableId } = useParams()
+
+  return (
+    <OrderDetailPage
+      key={JSON.stringify([orderId, tableId])}
+      orderId={orderId}
+      tableId={tableId}
+    />
+  )
+}
+
+type OrderDetailPageProps = {
+  orderId: string | undefined
+  tableId: string | undefined
+}
+
+const DISPATCH_STORAGE_CHANGED = "marcha:dispatch-storage-changed"
+
+function isApiError(error: unknown): error is ApiError {
+  if (typeof error !== "object" || error === null) return false
+
+  const data = error as Record<string, unknown>
+
+  return (
+    typeof data.status === "number" &&
+    typeof data.message === "string"
+  )
+}
+
+function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
   const id = orderId ? Number(orderId) : null
 
   const navigate = useNavigate()
 
-  const [order, setOrder] = useState<OrderDetail | null>(null)
+  const [order, setOrder] = useState<OrderDetailData | null>(null)
 
   const [loading, setLoading] = useState(true)
 
@@ -245,19 +285,101 @@ export default function OrderDetail() {
 
   const [cancelling, setCancelling] = useState(false)
 
+  const [sendingToKitchen, setSendingToKitchen] = useState(false)
+
+  const [pendingDispatchOperation, setPendingDispatchOperation] =
+    useState<string | null>(null)
+
+  const dispatchInProgress = useRef(false)
+
+  const mounted = useRef(false)
+
+  const orderRequestSequence = useRef(0)
+
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+      orderRequestSequence.current += 1
+    }
+  }, [])
+
+  /**
+   * Recupera el UUID sin enviar nada automáticamente. Escucha los cambios
+   * de otras pestañas y los despachos que finalicen tras una navegación.
+   */
+  useEffect(() => {
+    const syncPendingDispatch = () => {
+      if (!id) {
+        setPendingDispatchOperation(null)
+        return
+      }
+
+      try {
+        setPendingDispatchOperation(
+          getPendingDispatchOperation(id)
+        )
+      } catch (error) {
+        console.error("No se pudo leer el UUID pendiente", error)
+        // El envío también comprobará el almacenamiento y no realizará
+        // una solicitud si no puede conservar su identificador.
+      }
+    }
+
+    syncPendingDispatch()
+
+    window.addEventListener("storage", syncPendingDispatch)
+    window.addEventListener("focus", syncPendingDispatch)
+    window.addEventListener(DISPATCH_STORAGE_CHANGED, syncPendingDispatch)
+
+    return () => {
+      window.removeEventListener("storage", syncPendingDispatch)
+      window.removeEventListener("focus", syncPendingDispatch)
+      window.removeEventListener(DISPATCH_STORAGE_CHANGED, syncPendingDispatch)
+    }
+  }, [id])
+
   /**
    * Obtiene la orden actual desde el backend y normaliza
    * sus valores monetarios.
    *
    * El backend permanece como fuente de verdad.
    */
-  const fetchOrder = async () => {
-    if (!id) return
+  const fetchOrder = async (silent = false): Promise<void> => {
+    if (!id || !mounted.current) return
+
+    const requestId = ++orderRequestSequence.current
+
+    const isCurrent = () =>
+      mounted.current &&
+      requestId === orderRequestSequence.current
+
     try {
-      const data = await apiFetch<RawOrderDetail>(`/orders/${id}`)
-      setOrder(normalizeOrder(data))
+      const data = await apiFetch<RawOrderDetail>(
+        `/orders/${id}`,
+        { suppressErrorToast: true }
+      )
+
+      if (isCurrent()) {
+        setOrder(normalizeOrder(data))
+      }
+    } catch (error: unknown) {
+      if (!isCurrent()) return
+
+      if (!silent) {
+        if (isApiError(error)) {
+          handleApiError(error)
+        } else {
+          showToast("No se pudo actualizar la orden")
+        }
+      }
+
+      throw error
     } finally {
-      setLoading(false)
+      if (isCurrent()) {
+        setLoading(false)
+      }
     }
   }
 
@@ -447,9 +569,109 @@ export default function OrderDetail() {
    * hacia sus respectivas estaciones de producción.
    */
   const sendToKitchen = async () => {
-    if (!id) return
-    await apiFetch(`/orders/${id}/send-to-kitchen`,{method: "POST"})
-    await fetchOrder()
+    if (
+      !id ||
+      !Number.isSafeInteger(id) ||
+      id <= 0 ||
+      dispatchInProgress.current ||
+      !mounted.current
+    ) return
+
+    // Evita una operación nueva si el botón mostraba que existía un
+    // despacho pendiente y otro componente/pestaña ya lo resolvió.
+    try {
+      const storedOperation = getPendingDispatchOperation(id)
+
+      if (storedOperation !== pendingDispatchOperation) {
+        setPendingDispatchOperation(storedOperation)
+        showToast("El estado del despacho cambió. Comprueba la orden.")
+        try {
+          await fetchOrder(true)
+        } catch (error) {
+          console.error("No se pudo actualizar la orden", error)
+        }
+        return
+      }
+
+      const terminal =
+        order?.status === OrderStatus.CLOSED ||
+        order?.status === OrderStatus.CANCELLED
+
+      if (
+        !storedOperation &&
+        (
+          !order ||
+          order.id !== id ||
+          terminal ||
+          !order.items.some(item => item.status === OrderItemStatus.PENDING)
+        )
+      ) return
+    } catch (error) {
+      console.error("No se pudo acceder al almacenamiento del despacho", error)
+      showToast("No se puede conservar el identificador del despacho.")
+      return
+    }
+
+    // No debe haber await entre esta comprobación y la adquisición.
+    dispatchInProgress.current = true
+    setSendingToKitchen(true)
+
+    try {
+      await dispatchOrder(id)
+
+      if (mounted.current) {
+        toast.success("Despacho confirmado")
+
+        // Un fallo al actualizar la vista NO invalida el despacho.
+        try {
+          await fetchOrder(true)
+        } catch (error) {
+          if (mounted.current) {
+            console.error("Despacho confirmado; falló la actualización", error)
+            showToast("Despacho registrado. Actualiza la orden.")
+          }
+        }
+      }
+    } catch (error: unknown) {
+      if (mounted.current) {
+        const code =
+          typeof error === "object" && error !== null
+            ? (error as Record<string, unknown>).code
+            : undefined
+
+        if (code === "order_dispatch_idempotency_conflict") {
+          showToast(
+            "Conflicto de despacho. Solicita la revisión de la operación pendiente."
+          )
+        } else if (isApiError(error) && (error.status ?? 500) < 500) {
+          handleApiError(error)
+        } else {
+          console.error("No se pudo iniciar o confirmar el despacho", error)
+          showToast(
+            "No se pudo confirmar el despacho. Reintenta para resolver la operación pendiente."
+          )
+        }
+      }
+    } finally {
+      if (mounted.current) {
+        try {
+          setPendingDispatchOperation(
+            getPendingDispatchOperation(id)
+          )
+        } catch (error) {
+          console.error("No se pudo recuperar el UUID pendiente", error)
+        }
+
+        setSendingToKitchen(false)
+      }
+
+      dispatchInProgress.current = false
+
+      // El evento storage del navegador no se dispara en la misma
+      // pestaña que escribió. Avisamos también al nuevo componente si
+      // el usuario volvió a entrar en la orden durante la petición.
+      window.dispatchEvent(new Event(DISPATCH_STORAGE_CHANGED))
+    }
   }
 
   /**
@@ -547,7 +769,11 @@ export default function OrderDetail() {
    * El catálogo no depende de la orden,
    * por lo que se carga una sola vez.
    */
-  useEffect(() => {fetchCategories()}, [])
+  useEffect(() => {
+    void fetchCategories().catch(error => {
+      console.error("No se pudo cargar el catálogo", error)
+    })
+  }, [])
 
   /**
    * Carga el detalle cuando existe una orden.
@@ -557,7 +783,10 @@ export default function OrderDetail() {
   useEffect(() => {
     if (id) {
       setLoading(true)
-      fetchOrder()
+
+      void fetchOrder().catch(error => {
+        console.error("No se pudo cargar la orden", error)
+      })
     } else {
       setOrder(null)
       setLoading(false)
@@ -584,7 +813,9 @@ export default function OrderDetail() {
         return
       }
 
-      fetchOrder()
+      void fetchOrder().catch(error => {
+        console.error("No se pudo sincronizar la orden", error)
+      })
     }
     wsService.subscribe(handler)
 
@@ -619,6 +850,9 @@ export default function OrderDetail() {
     status !== OrderStatus.CLOSED
   const hasPendingItems =
     items.some(i => i.status === OrderItemStatus.PENDING)
+
+  const hasUnresolvedDispatch = pendingDispatchOperation !== null
+
   const getStatusColor = () => {
     switch (status) {
       case OrderStatus.OPEN:
@@ -862,17 +1096,34 @@ export default function OrderDetail() {
           </div>
         </section>
 
-        {/* ENVIAR A COCINA */}
-        {status !== OrderStatus.CLOSED &&
-          hasPendingItems && (
+        {/* ENVIAR A COCINA / RECUPERAR DESPACHO */}
+        {order && order.id === id &&
+          (
+            sendingToKitchen ||
+            hasUnresolvedDispatch ||
+            (!orderLocked && hasPendingItems)
+          ) && (
             <div className="order-kitchen-action">
               <button
                 type="button"
                 className="btn btn-kitchen order-primary-action"
-                onClick={sendToKitchen}
+                onClick={() => { void sendToKitchen() }}
+                disabled={sendingToKitchen}
+                aria-busy={sendingToKitchen}
               >
-                Enviar a cocina
+                {sendingToKitchen
+                  ? "Enviando..."
+                  : hasUnresolvedDispatch
+                    ? "Verificar despacho"
+                    : "Enviar a cocina"}
               </button>
+
+              {hasUnresolvedDispatch && !sendingToKitchen && (
+                <p role="status">
+                  Hay un despacho sin confirmar. Verifica su resultado
+                  antes de iniciar otro envío.
+                </p>
+              )}
             </div>
         )}
 

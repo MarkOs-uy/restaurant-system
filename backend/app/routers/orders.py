@@ -18,7 +18,11 @@ from app.dependencies.roles import (
 )
 
 from app.domain.order.order_service import OrderService
-from app.domain.order.dependencies import get_order_service
+from app.domain.order.dependencies import (
+    get_order_service,
+    get_order_dispatch_service,
+)
+from app.domain.order.order_dispatch_service import OrderDispatchService
 
 from app.models.user import User
 
@@ -29,7 +33,8 @@ from app.schemas.order.payment import (
 )
 from app.schemas.order.order import (
     OrderResponse,
-    OrderCancel
+    OrderCancel,
+    OrderSendToKitchenRequest
 )
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -53,23 +58,35 @@ def add_item_to_order(
     order = service.get_order(order_id, user.restaurant_id)
     return service.add_item(order, data)
 
-# -------------------------
-# Enviar a cocina
-# -------------------------
+# -------------------------------------------------------
+# Enviar ítems pendientes a las estaciones de producción
+# -------------------------------------------------------
 @router.post(
     "/{order_id}/send-to-kitchen",
     response_model=OrderResponse,
     status_code=status.HTTP_200_OK,
-    summary="Enviar orden a cocina",
-    description="Envía la orden especificada a la cocina."
+    summary="Despachar orden a producción",
+    description=(
+        "Despacha los ítems pendientes según la modalidad "
+        "de producción de cada estación. "
+        "La operación es idempotente mediante su UUID."
+    ),
 )
+
 def send_to_kitchen(
     order_id: int,
+    data: OrderSendToKitchenRequest,
     user: User = Depends(waiter_or_admin),
-    service: OrderService = Depends(get_order_service)
-):
-    order = service.get_order(order_id, user.restaurant_id)
-    return service.send_to_kitchen(order)
+    service: OrderDispatchService = Depends(
+        get_order_dispatch_service
+    ),
+) -> OrderResponse:
+    return service.dispatch(
+        restaurant_id=user.restaurant_id,
+        order_id=order_id,
+        actor_id=user.id,
+        operation_id=data.operation_id,
+    )
 
 # -------------------------
 # Agregar pago

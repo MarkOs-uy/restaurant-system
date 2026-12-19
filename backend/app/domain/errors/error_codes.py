@@ -15,7 +15,6 @@ class ErrorCode(str, Enum):
     ORDER_EMPTY = "order_empty"
     ORDER_HAS_REMAINING_BALANCE = "order_has_remaining_balance"
     INVALID_TRANSITION = "invalid_transition"
-    ORDER_DISPATCH_IDEMPOTENCY_CONFLICT = "order_dispatch_idempotency_conflict"
 
     # ORDER ITEMS
     ITEM_NOT_FOUND = "item_not_found"
@@ -133,3 +132,9 @@ class ErrorCode(str, Enum):
     PRINT_JOB_ATTEMPTS_LIMIT_EXCEEDED = "print_job_attempts_limit_exceeded"
     PRINT_JOB_ACTION_BUSY = "print_job_action_busy"
     PRINT_JOB_ACTION_TIMEOUT = "print_job_action_timeout"
+
+    # ORDER DISPATCH
+
+    ORDER_DISPATCH_IDEMPOTENCY_CONFLICT = "order_dispatch_idempotency_conflict"
+    ORDER_DISPATCH_BUSY = "order_dispatch_busy"
+    ORDER_DISPATCH_TIMEOUT = "order_dispatch_timeout"

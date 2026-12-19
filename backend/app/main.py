@@ -542,6 +542,45 @@ PRINT_JOB_HTTP_STATUS = {
     ErrorCode.PRINT_JOB_ACTION_TIMEOUT.value: 503,
 }
 
+# -------------------------------------------------------
+# Estados HTTP específicos del despacho de órdenes
+# -------------------------------------------------------
+
+ORDER_DISPATCH_HTTP_STATUS = {
+
+    ErrorCode.ORDER_NOT_FOUND.value: 404,
+
+    ErrorCode.PERMISSION_DENIED.value: 403,
+
+    ErrorCode.USER_INACTIVE.value: 403,
+
+    ErrorCode.USER_NOT_FOUND.value: 403,
+
+    ErrorCode.ORDER_ALREADY_CLOSED.value: 409,
+
+    ErrorCode.ORDER_ALREADY_CANCELLED.value: 409,
+
+    ErrorCode.NOT_PENDING_ITEMS_TO_SEND.value: 409,
+
+    ErrorCode.ORDER_DISPATCH_IDEMPOTENCY_CONFLICT.value: 409,
+
+    ErrorCode.STATION_NOT_FOUND.value: 409,
+
+    ErrorCode.STATION_INVALID_CONFIGURATION.value: 409,
+
+    ErrorCode.STATION_PRINTER_REQUIRED.value: 409,
+
+    ErrorCode.PRINTER_NOT_FOUND.value: 409,
+
+    ErrorCode.PRODUCT_NOT_FOUND.value: 409,
+
+    ErrorCode.PRINT_JOB_IDEMPOTENCY_CONFLICT.value: 409,
+
+    ErrorCode.ORDER_DISPATCH_BUSY.value: 503,
+
+    ErrorCode.ORDER_DISPATCH_TIMEOUT.value: 503,
+}
+
 
 # --------------------------------------------------------------------------------------
 # Manejadores globales de excepciones.
@@ -558,12 +597,24 @@ async def domain_error_handler(
         if isinstance(exc.code, ErrorCode)
         else exc.code
     )
+
     status_code = 400
-    request_path = request.scope.get("path","",)
-    if (request_path == "/api/print-jobs"
-        or request_path.startswith("/api/print-jobs/")
+    request_path = request.scope.get("path", "",)
+
+    if (
+        request_path == "/api/print-jobs"
+        or request_path.startswith(
+            "/api/print-jobs/"
+        )
     ):
-        status_code = PRINT_JOB_HTTP_STATUS.get(error_code, 400,)
+        status_code = PRINT_JOB_HTTP_STATUS.get(error_code, 400)
+    elif (
+        request_path.startswith("/api/orders/")
+
+        and request_path.endswith("/send-to-kitchen")
+    ):
+        status_code = ORDER_DISPATCH_HTTP_STATUS.get(error_code, 400)
+
     return JSONResponse(
         status_code=status_code,
         content={

@@ -1,3 +1,4 @@
+import logging
 
 from dataclasses import dataclass
 
@@ -6,39 +7,30 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import select, text
-
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.domain.errors.base import DomainError
 from app.domain.errors.error_codes import ErrorCode
-
 from app.domain.order.order_service import OrderService
+from app.domain.events.websocket import WSEvent
+from app.domain.printing.print_job_service import (
+    PrintJobService,
+)
 
 from app.models.order import Order, OrderStatus
-
 from app.models.order_item import (
     OrderItem,
     OrderItemStatus,
 )
-
 from app.models.order_dispatch import OrderDispatch
-
 from app.models.print_job import PrintJob
-
 from app.models.user import User, UserRole
-
 from app.models.product import Product
 from app.models.production_station import ProductionStation
 from app.models.printer import Printer
 from app.models.restaurant import Restaurant
-
 from app.models.enums import KitchenTicketType
-
-from app.domain.events.websocket import WSEvent
-
-from app.domain.printing.print_job_service import (
-    PrintJobService,
-)
 
 from app.services.event_service import EventService
 
@@ -46,9 +38,9 @@ from app.schemas.kitchen_ticket import (
     KitchenTicketData,
     KitchenTicketItem,
 )
-
 from app.schemas.order.order import OrderResponse
 
+logger = logging.getLogger(__name__)
 
 # -------------------------------------------------------
 # Contexto de una operación de despacho
@@ -98,15 +90,47 @@ class OrderDispatchService:
     Los métodos auxiliares no realizan commits.
     """
 
+    LOCK_TIMEOUT_MS = 3000
+
+    STATEMENT_TIMEOUT_MS = 15000
+
     def __init__(self, db: Session) -> None:
 
         self.db = db
-
         self.orders = OrderService(db)
-
         self.events = EventService(db)
-
         self.print_jobs = PrintJobService(db)
+
+
+    # -------------------------------------------------------
+    # Configurar límites de la transacción
+    # -------------------------------------------------------
+
+    def _configure_transaction(self) -> None:
+        self.db.execute(
+            text("""
+                SELECT
+                    set_config(
+                        'lock_timeout',
+                        :lock_timeout,
+                        true
+                    ),
+                    set_config(
+                        'statement_timeout',
+                        :statement_timeout,
+                        true
+                    )
+            """),
+            {
+                "lock_timeout": (
+                    f"{self.LOCK_TIMEOUT_MS}ms"
+                ),
+
+                "statement_timeout": (
+                    f"{self.STATEMENT_TIMEOUT_MS}ms"
+                ),
+            },
+        )
 
     # ---------------------------------------------------
     # Bloquear identificador de operación
@@ -953,6 +977,8 @@ class OrderDispatchService:
 
         try:
 
+            self._configure_transaction()
+
             # -----------------------------------------------
             # 1. Preparar y comprobar idempotencia
             # -----------------------------------------------
@@ -1094,6 +1120,77 @@ class OrderDispatchService:
             self.db.commit()
 
             return response
+
+        except DBAPIError as exc:
+
+            self.db.rollback()
+
+            sqlstate = (
+                getattr(exc.orig, "pgcode", None)
+
+                or getattr(exc.orig, "sqlstate", None)
+            )
+
+            # ---------------------------------------------------
+            # Contención y conflictos de concurrencia
+            # ---------------------------------------------------
+
+            if sqlstate in (
+                "55P03",
+                "40P01",
+                "40001",
+            ):
+
+                logger.warning(
+                    (
+                        "Order dispatch contention "
+                        "restaurant_id=%s order_id=%s "
+                        "operation_id=%s sqlstate=%s"
+                    ),
+                    restaurant_id,
+                    order_id,
+                    operation_id,
+                    sqlstate,
+                )
+
+                raise DomainError(
+                    "Order dispatch temporarily busy",
+
+                    ErrorCode.ORDER_DISPATCH_BUSY,
+
+                    context={
+                        "operation_id": str(operation_id),
+                    },
+                ) from exc
+
+            # ---------------------------------------------------
+            # Sentencia cancelada
+            # ---------------------------------------------------
+
+            if sqlstate == "57014":
+
+                logger.warning(
+                    (
+                        "Order dispatch statement cancelled "
+                        "restaurant_id=%s order_id=%s "
+                        "operation_id=%s"
+                    ),
+                    restaurant_id,
+                    order_id,
+                    operation_id,
+                )
+
+                raise DomainError(
+                    "Order dispatch statement cancelled",
+
+                    ErrorCode.ORDER_DISPATCH_TIMEOUT,
+
+                    context={
+                        "operation_id": str(operation_id),
+                    },
+                ) from exc
+
+            raise
 
         except Exception:
 

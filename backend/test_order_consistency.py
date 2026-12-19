@@ -21,6 +21,11 @@ from app.domain.events.websocket import WSEvent
 from app.domain.order.order_service import OrderService
 from app.domain.order_item.order_item_service import OrderItemService
 from app.domain.cash_register.cash_register_service import CashRegisterService
+from app.domain.order.order_dispatch_service import (
+    OrderDispatchService,
+)
+
+from app.models.order_dispatch import OrderDispatch
 from app.models.restaurant import Restaurant
 from app.models.user import User, UserRole
 from app.models.table import Table
@@ -40,7 +45,7 @@ from app.schemas.order.payment import PaymentCreate
 D = Decimal
 PREFIX = 'TEST_ORDER_CONSISTENCY_'
 MODELS = (Restaurant, User, Table, Category, ProductionStation, Product,
-          Order, OrderItem, Payment, CashRegister, EventOutbox, PrintJob, PrintJobAction)
+          Order, OrderDispatch, OrderItem, Payment, CashRegister, EventOutbox, PrintJob, PrintJobAction)
 
 
 def configure(db):
@@ -107,7 +112,7 @@ def cleanup(f):
         r = db.get(Restaurant, f.rid)
         if r is None or r.name != f.name or not r.name.startswith(PREFIX):
             raise RuntimeError('Cleanup refused: unexpected restaurant identity')
-        for m in (PrintJobAction, PrintJob, EventOutbox, Payment, OrderItem, Order,
+        for m in (PrintJobAction, PrintJob, EventOutbox, Payment, OrderItem, OrderDispatch, Order,
                   CashRegister, Product, Category, ProductionStation, Table, User):
             db.execute(delete(m).where(m.restaurant_id == f.rid))
         db.execute(delete(Restaurant).where(Restaurant.id == f.rid))
@@ -125,8 +130,13 @@ def add(db,f,oid,qty=1,notes=None,product=None):
     return s.add_item(s.get_order(oid,f.rid), OrderItemCreate(product_id=product or f.product,quantity=qty,notes=notes))
 
 
-def send(db,f,oid):
-    s=OrderService(db); return s.send_to_kitchen(s.get_order(oid,f.rid))
+def send(db, f, oid):
+    return OrderDispatchService(db).dispatch(
+        restaurant_id=f.rid,
+        order_id=oid,
+        actor_id=f.waiter,
+        operation_id=uuid4(),
+    )
 
 
 def pay(db,f,oid,amount):
