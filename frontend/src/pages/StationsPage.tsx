@@ -1,258 +1,330 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { apiFetch } from "../api"
-
 import Page from "../components/Page"
 import Card from "../components/Card"
 import DataTable from "../components/DataTable"
-
 import { showToast } from "../utils/showToast"
+import { handleApiError } from "../utils/handleApiError"
 
-import type {
-  Station,
-  StationCreate,
-  StationUpdate
-} from "../types/station"
+import type { ApiError } from "../types/apiError"
+import type { Station } from "../types/station"
+import type { PrinterSummary } from "../types/printer"
+import type { ProductionMode } from "../types/productionMode"
 
+import {
+  buildStationChange,
+  emptyStationDraft,
+  stationMode,
+  stationModeName,
+} from "../utils/stationConfiguration"
+
+function reportMutationError(error: unknown) {
+  if (typeof error === "object" && error !== null &&
+      "status" in error && typeof error.status === "number") {
+    handleApiError(error as ApiError)
+  } else {
+    showToast("No se pudo confirmar la operación. Compruebe la lista actualizada antes de repetir.")
+  }
+}
 
 export default function StationsPage() {
-  const [stations, setStations] =
-    useState<Station[]>([])
+  const [stations, setStations] = useState<Station[]>([])
+  const [printers, setPrinters] = useState<PrinterSummary[]>([])
+  const [draft, setDraft] = useState(emptyStationDraft)
+  const [editingStation, setEditingStation] = useState<Station | null>(null)
 
-  const [name, setName] =
-    useState("")
+  const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState("")
+  const operationLock = useRef(false)
+  const mounted = useRef(false)
+  const requestSequence = useRef(0)
 
-  const [editingId, setEditingId] =
-    useState<number | null>(null)
-
-
-  /**
-   * Carga todas las estaciones del restaurante,
-   * tanto activas como inactivas.
-   */
-  const fetchStations = async () => {
-    const [
-      activeStations,
-      inactiveStations
-    ] = await Promise.all([
-      apiFetch<Station[]>(
-        "/stations/?active=true"
-      ),
-      apiFetch<Station[]>(
-        "/stations/?active=false"
-      )
-    ])
-
-    setStations([
-      ...activeStations,
-      ...inactiveStations
-    ])
+  const fetchData = async () => {
+    const request = ++requestSequence.current
+    setLoading(true)
+    const current = () => mounted.current && request === requestSequence.current
+    try {
+      const [active, inactive, allPrinters] = await Promise.all([
+        apiFetch<Station[]>("/stations/?active=true", { suppressErrorToast: true }),
+        apiFetch<Station[]>("/stations/?active=false", { suppressErrorToast: true }),
+        apiFetch<PrinterSummary[]>("/printers/", { suppressErrorToast: true })
+      ])
+      if (!current()) return
+      const rows = [...new Map([...active, ...inactive].map(s => [s.id, s])).values()]
+      setStations(rows.sort((a, b) => a.name.localeCompare(b.name)))
+      setPrinters(allPrinters)
+      setLoadFailed(false)
+    } catch (error) {
+      if (!current()) return
+      console.error("No se pudieron actualizar estaciones e impresoras", error)
+      setLoadFailed(true)
+    } finally {
+      if (current()) setLoading(false)
+    }
   }
 
-
   useEffect(() => {
-    fetchStations()
+    mounted.current = true
+    void fetchData()
+    return () => {
+      mounted.current = false
+      requestSequence.current += 1
+    }
   }, [])
 
+  const resetForm = () => {
+    setEditingStation(null)
+    setDraft(emptyStationDraft())
+  }
 
-  /**
-   * Crea una nueva estación o actualiza
-   * la estación actualmente en edición.
-   */
+  const editStation = (station: Station) => {
+    if (operationLock.current || loading || loadFailed) return
+    const mode = stationMode(station)
+    if (mode === null) {
+      showToast("La estación no tiene un canal de producción válido.")
+      return
+    }
+    setEditingStation(station)
+    setDraft({ name: station.name, mode, printerId: station.printer_id })
+    setNotice("")
+  }
+
+  const cancelEdit = () => {
+    if (operationLock.current) return
+    resetForm()
+    setNotice("")
+  }
+
   const saveStation = async () => {
-    const trimmedName = name.trim()
-
-    if (!trimmedName) {
-      showToast(
-        "Ingrese un nombre de estación"
-      )
+    if (operationLock.current || loading || loadFailed) return
+    const change = buildStationChange(draft, editingStation, printers)
+    if (change.kind === "error") {
+      showToast(change.message)
+      return
+    }
+    if (change.kind === "unchanged") {
+      resetForm()
+      setNotice("Sin cambios para guardar.")
       return
     }
 
-    if (editingId !== null) {
-      const payload: StationUpdate = {
-        name: trimmedName
-      }
-
-      await apiFetch(
-        `/stations/${editingId}`,
-        {
-          method: "PATCH",
-          body: payload
-        }
-      )
-    } else {
-      const payload: StationCreate = {
-        name: trimmedName
-      }
-
-      await apiFetch(
-        "/stations/",
-        {
+    operationLock.current = true
+    setSaving(true)
+    setNotice("")
+    try {
+      if (change.kind === "create") {
+        await apiFetch("/stations/", {
           method: "POST",
-          body: payload
-        }
-      )
-    }
-
-    setName("")
-    setEditingId(null)
-
-    await fetchStations()
-  }
-
-
-  /**
-   * Activa o desactiva una estación.
-   */
-  const toggleStation = async (
-    id: number
-  ) => {
-    await apiFetch(
-      `/stations/${id}/toggle`,
-      {
-        method: "PATCH"
+          body: change.payload,
+          suppressErrorToast: true
+        })
+      } else {
+        if (!editingStation) return
+        await apiFetch(`/stations/${editingStation.id}`, {
+          method: "PATCH",
+          body: change.payload,
+          suppressErrorToast: true
+        })
       }
-    )
-
-    await fetchStations()
+      if (mounted.current) {
+        resetForm()
+        setNotice(change.kind === "create" ? "Estación creada." : "Estación actualizada.")
+      }
+    } catch (error) {
+      if (mounted.current) reportMutationError(error)
+      // Conservar el borrador. Si se perdió la respuesta, comprobar el estado
+      // sin reenviar automáticamente la escritura.
+    } finally {
+      if (mounted.current) {
+        await fetchData()
+        if (mounted.current) setSaving(false)
+      }
+      operationLock.current = false
+    }
   }
 
-
-  /**
-   * Carga una estación en el formulario
-   * para permitir su edición.
-   */
-  const editStation = (
-    station: Station
-  ) => {
-    setEditingId(station.id)
-    setName(station.name)
+  const setStationActive = async (station: Station) => {
+    if (operationLock.current || loading || loadFailed) return
+    // No mezclar una modificación de estado con un borrador de la misma estación.
+    if (editingStation?.id === station.id) {
+      showToast("Guarde o cancele la edición antes de cambiar el estado.")
+      return
+    }
+    operationLock.current = true
+    setSaving(true)
+    setNotice("")
+    const action = station.active ? "deactivate" : "activate"
+    try {
+      await apiFetch(`/stations/${station.id}/${action}`, {
+        method: "PATCH",
+        suppressErrorToast: true
+      })
+      if (mounted.current) setNotice(station.active ? "Estación desactivada." : "Estación activada.")
+    } catch (error) {
+      if (mounted.current) reportMutationError(error)
+    } finally {
+      if (mounted.current) {
+        await fetchData()
+        if (mounted.current) setSaving(false)
+      }
+      operationLock.current = false
+    }
   }
 
+  const disabled = loading || saving || loadFailed
+  const usesPrinter = draft.mode !== "DIGITAL"
+  const activePrinters = printers.filter(p => p.active).sort((a, b) => a.name.localeCompare(b.name))
+  const selectedPrinter = printers.find(p => p.id === draft.printerId)
+  const selectedUnavailable = draft.printerId !== null && !selectedPrinter?.active
+  const change = buildStationChange(draft, editingStation, printers)
+  const configurationChanged = editingStation !== null && stationMode(editingStation) !== draft.mode
 
-  /**
-   * Cancela la edición actual y limpia
-   * el formulario.
-   */
-  const cancelEdit = () => {
-    setEditingId(null)
-    setName("")
+  const printerLabel = (station: Station) => {
+    if (station.printer_id === null) return "—"
+    const printer = printers.find(p => p.id === station.printer_id)
+    const label = printer?.name ?? `Impresora #${station.printer_id}`
+    if (!station.printer_enabled) return `${label} (sin impresión)`
+    return printer?.active ? label : `${label} (inactiva o no disponible)`
   }
 
   return (
     <Page title="Estaciones">
       <Card>
+        <form onSubmit={event => { event.preventDefault(); void saveStation() }}>
+          <h2>{editingStation ? "Editar estación" : "Nueva estación"}</h2>
 
-        {/* Alta / edición */}
-        <div className="admin-form-row">
-          <input
-            placeholder="Nombre de la estación"
-            value={name}
-            onChange={event =>
-              setName(event.target.value)
-            }
-          />
+          <div className="admin-form-row">
+            <label>
+              Nombre
+              <input
+                placeholder="Nombre de la estación"
+                value={draft.name}
+                disabled={disabled}
+                onChange={event => setDraft(current => ({ ...current, name: event.target.value }))}
+              />
+            </label>
 
-          <button
-            className="btn btn-primary"
-            onClick={saveStation}
-          >
-            {editingId !== null
-              ? "Actualizar"
-              : "Crear"}
-          </button>
+            <label>
+              Modalidad de producción
+              <select
+                value={draft.mode}
+                disabled={disabled}
+                onChange={event => setDraft(current => ({ ...current, mode: event.target.value as ProductionMode }))}
+              >
+                <option value="DIGITAL">Digital — pantalla</option>
+                <option value="TRADITIONAL">Tradicional — comandas impresas</option>
+                <option value="HYBRID">Híbrida — pantalla y comandas</option>
+              </select>
+            </label>
 
-          {editingId !== null && (
-            <button
-              className="btn btn-secondary"
-              onClick={cancelEdit}
-            >
-              Cancelar
-            </button>
+            {usesPrinter && (
+              <label>
+                Impresora
+                <select
+                  value={draft.printerId ?? ""}
+                  disabled={disabled}
+                  onChange={event => setDraft(current => ({
+                    ...current,
+                    printerId: event.target.value === "" ? null : Number(event.target.value)
+                  }))}
+                >
+                  <option value="">Seleccionar impresora activa</option>
+                  {selectedUnavailable && (
+                    <option value={draft.printerId ?? ""} disabled>
+                      {selectedPrinter?.name ?? `Impresora #${draft.printerId}`} (inactiva o no disponible)
+                    </option>
+                  )}
+                  {activePrinters.map(printer => (
+                    <option key={printer.id} value={printer.id}>{printer.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+
+          {usesPrinter && draft.printerId === null && activePrinters.length > 0 && (
+            <p>Selecciona una impresora activa para guardar esta modalidad.</p>
           )}
-        </div>
+          {usesPrinter && activePrinters.length === 0 && (
+            <p>No hay impresoras activas. Para habilitar o modificar la impresión, registra o activa una impresora.</p>
+          )}
+          {usesPrinter && selectedUnavailable && (
+            <p role="status">
+              La impresora asignada no está activa. Puedes conservar la configuración
+              y editar sólo el nombre, o seleccionar una activa para cambiar la modalidad.
+            </p>
+          )}
+          {configurationChanged && (
+            <p role="status">
+              El cambio se aplicará a los próximos despachos. Los ítems ya despachados
+              conservarán su modalidad histórica.
+              {draft.mode === "DIGITAL" && " Se deshabilitará y desasignará la impresora."}
+            </p>
+          )}
+          <div className="admin-form-row">
+            <button className="btn btn-primary" type="submit"
+              disabled={disabled || change.kind === "error"}>
+              {saving ? "Procesando..." : editingStation ? "Actualizar" : "Crear"}
+            </button>
+            {editingStation && (
+              <button type="button" className="btn btn-secondary" disabled={saving}
+                onClick={cancelEdit}>
+                Cancelar
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary" disabled={loading || saving}
+              onClick={() => { void fetchData() }}>
+              Actualizar lista
+            </button>
+          </div>
+        </form>
 
+        {loading && <p role="status">Cargando estaciones e impresoras...</p>}
+        {notice && <p role="status">{notice}</p>}
+        {loadFailed && <p role="alert">No se pudo actualizar la lista. Pulsa Actualizar lista antes de continuar.</p>}
 
         <DataTable>
           <thead>
             <tr>
               <th>Nombre</th>
+              <th>Modalidad</th>
+              <th>Impresora</th>
               <th>Estado</th>
-              <th className="admin-actions-column">
-                Acciones
-              </th>
+              <th className="admin-actions-column">Acciones</th>
             </tr>
           </thead>
-
           <tbody>
-            {stations.length === 0 && (
-              <tr>
-                <td
-                  colSpan={3}
-                  className="admin-table-empty"
-                >
-                  No hay estaciones
-                </td>
-              </tr>
+            {!loading && !loadFailed && stations.length === 0 && (
+              <tr><td colSpan={5} className="admin-table-empty">No hay estaciones</td></tr>
             )}
-
             {stations.map(station => (
               <tr key={station.id}>
+                <td><strong>{station.name}</strong></td>
+                <td>{stationModeName(stationMode(station))}</td>
+                <td>{printerLabel(station)}</td>
                 <td>
-                  <strong>
-                    {station.name}
-                  </strong>
-                </td>
-
-                <td>
-                  <span
-                    className={
-                      station.active
-                        ? "status-badge status-badge--active"
-                        : "status-badge status-badge--inactive"
-                    }
-                  >
-                    {station.active
-                      ? "Activa"
-                      : "Inactiva"}
+                  <span className={station.active ? "status-badge status-badge--active" : "status-badge status-badge--inactive"}>
+                    {station.active ? "Activa" : "Inactiva"}
                   </span>
                 </td>
-
                 <td>
                   <div className="admin-table-actions">
-
-                    <button
-                      className="btn btn-secondary"
-                      onClick={() =>
-                        editStation(station)
-                      }
-                    >
-                      Editar
+                    <button type="button" className="btn btn-secondary" disabled={disabled}
+                      onClick={() => editStation(station)}>Editar</button>
+                    <button type="button" className={station.active ? "btn btn-danger" : "btn btn-success"}
+                      disabled={disabled || editingStation?.id === station.id}
+                      onClick={() => { void setStationActive(station) }}>
+                      {station.active ? "Desactivar" : "Activar"}
                     </button>
-
-                    <button
-                      className={
-                        station.active
-                          ? "btn btn-danger"
-                          : "btn btn-success"
-                      }
-                      onClick={() =>
-                        toggleStation(station.id)
-                      }
-                    >
-                      {station.active
-                        ? "Desactivar"
-                        : "Activar"}
-                    </button>
-
                   </div>
                 </td>
               </tr>
             ))}
           </tbody>
         </DataTable>
-
       </Card>
     </Page>
   )
