@@ -36,6 +36,9 @@ import { OrderStatus } from "../types/orderStatus"
 import { OrderItemStatus } from "../types/orderItemStatus"
 import { PaymentMethod } from "../types/paymentMethod"
 import { WSEvent } from "../types/webSocketEvents"
+import { useCurrentRole } from "../hooks/useCurrentRole"
+import { UserRole } from "../types/userRole"
+import { productionModeLabel } from "../types/productionMode"
 
 
 type CancellationTarget =
@@ -278,6 +281,11 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
   const [discountType, setDiscountType] = useState<"amount" | "percent">("amount")
 
   const updating = useRef(false)
+  const role = useCurrentRole()
+  const canDeliver = role === UserRole.WAITER
+  const deliveryLock = useRef(false)
+  const [delivering, setDelivering] = useState(false)
+  const [deliverySyncFailed, setDeliverySyncFailed] = useState(false)
 
   const [cancellationTarget, setCancellationTarget] = useState<CancellationTarget | null>(null)
 
@@ -363,6 +371,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
       if (isCurrent()) {
         setOrder(normalizeOrder(data))
+        setDeliverySyncFailed(false)
       }
     } catch (error: unknown) {
       if (!isCurrent()) return
@@ -518,13 +527,56 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
   }
 
   /**
-   * Marca un ítem READY como entregado.
+   * Confirma la entrega de un ítem elegible según la API.
    */
   const markDelivered = async (itemId: number) => {
-    await apiFetch(`/order-items/${itemId}/status`,
-      {method: "PATCH", body: {status: OrderItemStatus.DELIVERED}}
-    )
-    await fetchOrder()
+    if (
+      !canDeliver || deliveryLock.current || deliverySyncFailed ||
+      order?.status === OrderStatus.CLOSED ||
+      order?.status === OrderStatus.CANCELLED ||
+      order?.items.find(item => item.id === itemId)?.can_mark_delivered !== true
+    ) return
+
+    deliveryLock.current = true
+    setDelivering(true)
+    setDeliverySyncFailed(true)
+
+    try {
+      await apiFetch(`/order-items/${itemId}/status`, {
+        method: "PATCH",
+        body: { status: OrderItemStatus.DELIVERED },
+        suppressErrorToast: true
+      })
+      // PATCH confirmado: evitar una segunda entrega aunque falle el GET.
+      if (mounted.current) {
+        setOrder(current => current ? {
+          ...current,
+          items: current.items.map(item => item.id === itemId ? {
+            ...item,
+            status: OrderItemStatus.DELIVERED,
+            can_mark_delivered: false
+          } : item)
+        } : current)
+      }
+    } catch (error) {
+      if (mounted.current) {
+        if (isApiError(error)) handleApiError(error)
+        else showToast("No se pudo confirmar la entrega. Comprueba el estado.")
+      }
+    } finally {
+      // Tanto éxito como error: la API devuelve el estado definitivo.
+      try {
+        await fetchOrder(true)
+      } catch (error) {
+        if (mounted.current) {
+          setDeliverySyncFailed(true)
+          console.error("No se pudo actualizar después de la entrega", error)
+          showToast("Actualiza la orden antes de confirmar otra entrega.")
+        }
+      }
+      deliveryLock.current = false
+      if (mounted.current) setDelivering(false)
+    }
   }
 
   /**
@@ -818,8 +870,16 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
       })
     }
     wsService.subscribe(handler)
-
-    return () => {wsService.unsubscribe(handler)}
+    const recover = () => { void fetchOrder(true).catch(console.error) }
+    window.addEventListener("focus", recover)
+    window.addEventListener("online", recover)
+    const timer = window.setInterval(recover, 15000)
+    return () => {
+      window.clearInterval(timer)
+      wsService.unsubscribe(handler)
+      window.removeEventListener("focus", recover)
+      window.removeEventListener("online", recover)
+    }
   }, [id])
 
 
@@ -842,12 +902,18 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
   const total_paid = order?.total_paid ?? 0
   const payments = order?.payments ?? []
   const allDelivered =
-    items.length > 0 &&
-    items.every(i => i.status === OrderItemStatus.DELIVERED)
+    items.some(i => i.status === OrderItemStatus.DELIVERED) &&
+    items.every(i =>
+      i.status === OrderItemStatus.DELIVERED ||
+      i.status === OrderItemStatus.CANCELLED
+    )
   const canClose =
     remaining === 0 &&
     allDelivered &&
-    status !== OrderStatus.CLOSED
+    status !== OrderStatus.CLOSED &&
+    status !== OrderStatus.CANCELLED &&
+    !delivering &&
+    !deliverySyncFailed
   const hasPendingItems =
     items.some(i => i.status === OrderItemStatus.PENDING)
 
@@ -981,6 +1047,15 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
               {items.length !== 1 ? "s" : ""}
             </span>
           </div>
+          {deliverySyncFailed && !delivering && (
+            <div role="alert">
+              Actualiza la orden antes de confirmar otra entrega.
+              <button type="button" className="btn btn-secondary"
+                onClick={() => { void fetchOrder().catch(console.error) }}>
+                Actualizar orden
+              </button>
+            </div>
+          )}
           <div className="order-items">
             {items.map(item => (
               <div
@@ -996,6 +1071,9 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
                     {item.product_name}
                   </div>
 
+                  {item.production_mode && (
+                    <small>{productionModeLabel(item.production_mode)}</small>
+                  )}
                   {item.notes && (
                     <div className="order-item__notes">
                       {item.notes}
@@ -1059,12 +1137,16 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
                     </button>
                   )}
 
-                  {item.status === OrderItemStatus.READY && (
+                  {canDeliver && !orderLocked && item.can_mark_delivered === true && (
                     <button
+                      type="button"
                       className="btn btn-primary"
-                      onClick={() => markDelivered(item.id)}
+                      disabled={delivering || deliverySyncFailed}
+                      onClick={() => { void markDelivered(item.id) }}
                     >
-                      Entregar
+                      {item.production_mode === "TRADITIONAL"
+                        ? "Confirmar entrega"
+                        : "Entregar"}
                     </button>
                   )}
                 </div>

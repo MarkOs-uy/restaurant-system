@@ -47,7 +47,7 @@ class WSService {
 
         const url = `${WS_URL}/ws?token=${encodeURIComponent(token)}`
 
-        console.log("WS connecting:", url)
+        console.log("WS connecting:")
         this.ws = new WebSocket(url)
 
 
