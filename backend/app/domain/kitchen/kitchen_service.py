@@ -1,44 +1,58 @@
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, or_
+from sqlalchemy.orm import Session, contains_eager
 
 from app.models.user import User
 from app.models.order_item import OrderItem, OrderItemStatus
 from app.models.product import Product
-from app.models.order import Order
+from app.models.order import Order, OrderStatus
+from app.domain.order_item.production import production_product_name
 
 from app.schemas.order.kitchen import KitchenItemOut
 
-class KitchenService:
-    """
-    Servicio encargado de la lógica de negocio relacionada con la cocina.
 
-    Responsabilidades:
-    - Devolver items a pedido
-    - Acceder a la base de datos mediante SQLAlchemy.
-    """
+class KitchenService:
+    """Consulta de ítems visibles en una estación de producción."""
 
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    # -------------------------------------------------------------------------
-    # Obtener los items de una estación, filtrando por estado y restaurante
-    # -------------------------------------------------------------------------
     def get_station_items(
         self,
         station_id: int,
-        user: User
+        user: User,
     ) -> list[KitchenItemOut]:
         items = (
             self.db.query(OrderItem)
             .join(OrderItem.product)
             .join(OrderItem.order)
             .join(Order.table)
+            .options(
+                contains_eager(OrderItem.product),
+                contains_eager(OrderItem.order).contains_eager(Order.table),
+            )
             .filter(
-                Product.station_id == station_id,
                 OrderItem.restaurant_id == user.restaurant_id,
+                Order.restaurant_id == user.restaurant_id,
+                Product.restaurant_id == user.restaurant_id,
+                Order.status.notin_([
+                    OrderStatus.CLOSED,
+                    OrderStatus.CANCELLED,
+                ]),
                 OrderItem.status.in_([
                     OrderItemStatus.SENT,
-                    OrderItemStatus.IN_PROGRESS
-                ])
+                    OrderItemStatus.IN_PROGRESS,
+                ]),
+                or_(
+                    and_(
+                        OrderItem.dispatch_id.is_not(None),
+                        OrderItem.production_station_id == station_id,
+                        OrderItem.screen_enabled_snapshot.is_(True),
+                    ),
+                    and_(
+                        OrderItem.dispatch_id.is_(None),
+                        Product.station_id == station_id,
+                    ),
+                ),
             )
             .order_by(Order.created_at, OrderItem.id)
             .all()
@@ -46,12 +60,12 @@ class KitchenService:
         return [
             KitchenItemOut(
                 item_id=item.id,
-                product_name=item.product.name,
+                product_name=production_product_name(item),
                 quantity=item.quantity,
                 status=item.status,
                 table_number=item.order.table.number,
                 order_id=item.order.id,
-                notes=item.notes
+                notes=item.notes,
             )
             for item in items
         ]

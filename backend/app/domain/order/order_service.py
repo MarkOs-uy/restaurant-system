@@ -22,6 +22,13 @@ from app.domain.events.websocket import WSEvent
 from app.domain.cash_register.cash_register_lock import acquire_cash_register_lifecycle_lock
 from app.domain.cash_register.money_validation import validate_money_amount
 from app.domain.cash_register.cash_register_service import CashRegisterService
+from app.domain.order_item.production import (
+    can_mark_delivered,
+    production_mode,
+    production_product_name,
+    production_station_id,
+    uses_screen,
+)
 
 from app.services.event_service import EventService
 
@@ -388,18 +395,19 @@ class OrderService:
             items=[
                 OrderItemOut(
                     id=item.id,
-                    product_name=(
-                        item.product_name_snapshot
-
-                        if item.product_name_snapshot is not None
-
-                        else item.product.name
-                    ),
+                    product_name=production_product_name(item),
                     quantity=item.quantity,
                     unit_price=money(item.unit_price),
-                    subtotal=money(item.quantity * item.unit_price),
+                    subtotal=money(
+                        item.quantity * item.unit_price
+                    ),
                     status=item.status,
-                    notes=item.notes
+                    notes=item.notes,
+                    production_mode=production_mode(item),
+                    can_mark_delivered=can_mark_delivered(
+                        item,
+                        order.status,
+                    ),
                 )
                 for item in order.items
             ],
@@ -995,26 +1003,27 @@ class OrderService:
 
         for item in items_to_cancel:
 
+            if (
+                item.status != OrderItemStatus.PENDING
+                and uses_screen(item)
+            ):
+                station_id = production_station_id(item)
+
+                if station_id is not None:
+                    affected_station_ids.add(
+                        station_id
+                    )
+
             item.status = OrderItemStatus.CANCELLED
 
             item.cancelled_at = cancelled_at
             item.cancelled_by_id = user_id
             item.cancellation_reason = reason
 
-            if item.product.station_id is not None:
-                affected_station_ids.add(
-                    item.product.station_id
-                )
-
         # --------------------------------------------------
         # Cancelar orden
         # --------------------------------------------------
-        previous_status = order.status
-
-        self._set_status(
-            order,
-            OrderStatus.CANCELLED
-        )
+        self._set_status(order, OrderStatus.CANCELLED)
 
         order.cancelled_at = cancelled_at
         order.cancelled_by_id = user_id

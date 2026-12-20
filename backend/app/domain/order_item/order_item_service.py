@@ -6,6 +6,12 @@ from sqlalchemy.orm import Session
 
 from app.domain.order.order_service import OrderService
 from app.domain.order_item.order_item_transitions import can_transition
+from app.domain.order_item.production import (
+    is_traditional,
+    production_product_name,
+    production_station_id,
+    uses_screen,
+)
 from app.domain.errors.base import DomainError
 from app.domain.errors.error_codes import ErrorCode
 from app.domain.events.websocket import WSEvent
@@ -132,7 +138,8 @@ class OrderItemService:
 
         if not can_transition(
             item.status,
-            new_status
+            new_status,
+            traditional=is_traditional(item),
         ):
             raise DomainError(
                 (
@@ -212,7 +219,7 @@ class OrderItemService:
             "order_id": order.id,
             "item_id": item.id,
             "status": new_status.value,
-            "product": item.product.name,
+            "product": production_product_name(item),
             "quantity": item.quantity,
             "table": order.table.number
         }
@@ -220,15 +227,15 @@ class OrderItemService:
         # --------------------------------------------------
         # Cocina
         # --------------------------------------------------
-        self.events.emit(
-            restaurant_id=order.restaurant_id,
-            event_type=WSEvent.ITEM_STATUS_CHANGED,
-            payload=payload,
-            target="station",
-            target_id=str(
-                item.product.station_id
+        station_id = production_station_id(item)
+        if uses_screen(item) and station_id is not None:
+            self.events.emit(
+                restaurant_id=order.restaurant_id,
+                event_type=WSEvent.ITEM_STATUS_CHANGED,
+                payload=payload,
+                target="station",
+                target_id=str(station_id),
             )
-        )
 
         # --------------------------------------------------
         # Salón / administración
@@ -255,7 +262,7 @@ class OrderItemService:
                 payload={
                     "order_id": order.id,
                     "table": order.table.number,
-                    "product": item.product.name,
+                    "product": production_product_name(item),
                     "quantity": item.quantity
                 },
                 target="role",
@@ -327,7 +334,8 @@ class OrderItemService:
         # --------------------------------------------------
         if not can_transition(
             item.status,
-            OrderItemStatus.CANCELLED
+            OrderItemStatus.CANCELLED,
+            traditional=is_traditional(item),
         ):
             raise DomainError(
                 (
@@ -414,7 +422,7 @@ class OrderItemService:
             "order_id": order.id,
             "item_id": item.id,
             "status": item.status.value,
-            "product": item.product.name,
+            "product": production_product_name(item),
             "quantity": item.quantity,
             "table": order.table.number
         }
@@ -422,15 +430,15 @@ class OrderItemService:
         # --------------------------------------------------
         # Cocina
         # --------------------------------------------------
-        self.events.emit(
-            restaurant_id=order.restaurant_id,
-            event_type=WSEvent.ITEM_STATUS_CHANGED,
-            payload=payload,
-            target="station",
-            target_id=str(
-                item.product.station_id
+        station_id = production_station_id(item)
+        if uses_screen(item) and station_id is not None:
+            self.events.emit(
+                restaurant_id=order.restaurant_id,
+                event_type=WSEvent.ITEM_STATUS_CHANGED,
+                payload=payload,
+                target="station",
+                target_id=str(station_id),
             )
-        )
 
         # --------------------------------------------------
         # Salón / administración / caja

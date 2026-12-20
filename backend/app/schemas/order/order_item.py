@@ -1,7 +1,10 @@
 from decimal import Decimal
+from typing import Literal
+
+from pydantic import Field
 from app.models.order_item import OrderItemStatus
 from ..base import BaseSchema
-from pydantic import Field
+
 
 class OrderItemCreate(BaseSchema):
     product_id: int
@@ -21,9 +24,9 @@ class OrderItemOut(BaseSchema):
     subtotal: Decimal
     status: OrderItemStatus
     notes: str | None = None
+    production_mode: Literal["DIGITAL", "TRADITIONAL", "HYBRID"] | None = None
+    can_mark_delivered: bool = False
+
 
 class OrderItemCancel(BaseSchema):
-    reason: str = Field(
-        min_length=1,
-        max_length=500
-    )
+    reason: str = Field(min_length=1, max_length=500)
