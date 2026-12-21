@@ -5,9 +5,13 @@ from collections.abc import Iterator
 
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError
 
 from pydantic import ValidationError
+
+from app.domain.events.websocket import WSEvent
+from app.services.event_service import EventService
+from app.models.user import UserRole
 
 from app.domain.errors.base import DomainError
 from app.domain.errors.error_codes import ErrorCode
@@ -174,6 +178,14 @@ class PrinterService:
         name = printer.name
 
         try:
+            self.db.flush()
+            EventService(self.db).emit(
+                restaurant_id=printer.restaurant_id,
+                event_type=WSEvent.PRINTER_UPDATED,
+                payload={"printer_id": printer.id},
+                target="role",
+                target_id=UserRole.ADMIN.value,
+            )
             self.db.commit()
 
         except IntegrityError as exc:
@@ -196,7 +208,7 @@ class PrinterService:
 
             raise
 
-        except SQLAlchemyError:
+        except Exception:
 
             self.db.rollback()
             raise

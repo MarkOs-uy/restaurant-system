@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react"
 
 import { apiFetch } from "../api"
+import { wsService } from "../services/wsService"
+import { WSEvent } from "../types/webSocketEvents"
+import type { WSEventParsed } from "../ws"
+import { createRefreshQueue } from "../utils/refreshQueue"
+import { stationChangedSinceEdit } from "../utils/stationEditConflict"
 import Page from "../components/Page"
 import Card from "../components/Card"
 import DataTable from "../components/DataTable"
@@ -40,40 +45,68 @@ export default function StationsPage() {
   const [notice, setNotice] = useState("")
   const operationLock = useRef(false)
   const mounted = useRef(false)
-  const requestSequence = useRef(0)
-
-  const fetchData = async () => {
-    const request = ++requestSequence.current
-    setLoading(true)
-    const current = () => mounted.current && request === requestSequence.current
-    try {
-      const [active, inactive, allPrinters] = await Promise.all([
-        apiFetch<Station[]>("/stations/?active=true", { suppressErrorToast: true }),
-        apiFetch<Station[]>("/stations/?active=false", { suppressErrorToast: true }),
-        apiFetch<PrinterSummary[]>("/printers/", { suppressErrorToast: true })
-      ])
-      if (!current()) return
-      const rows = [...new Map([...active, ...inactive].map(s => [s.id, s])).values()]
-      setStations(rows.sort((a, b) => a.name.localeCompare(b.name)))
-      setPrinters(allPrinters)
-      setLoadFailed(false)
-    } catch (error) {
-      if (!current()) return
-      console.error("No se pudieron actualizar estaciones e impresoras", error)
-      setLoadFailed(true)
-    } finally {
-      if (current()) setLoading(false)
-    }
-  }
+  const refresh = useRef<() => Promise<void>>(() => Promise.resolve())
+  const [refreshing, setRefreshing] = useState(false)
 
   useEffect(() => {
+    let active = true
     mounted.current = true
-    void fetchData()
+
+    const queue = createRefreshQueue(async () => {
+      setRefreshing(true)
+      try {
+        const [enabled, disabled, allPrinters] = await Promise.all([
+          apiFetch<Station[]>("/stations/?active=true", { suppressErrorToast: true }),
+          apiFetch<Station[]>("/stations/?active=false", { suppressErrorToast: true }),
+          apiFetch<PrinterSummary[]>("/printers/", { suppressErrorToast: true }),
+        ])
+        if (!active) return
+        const rows = [...new Map([...enabled, ...disabled].map(s => [s.id, s])).values()]
+        setStations(rows.sort((a, b) => a.name.localeCompare(b.name)))
+        setPrinters(allPrinters)
+        setLoadFailed(false)
+      } finally {
+        if (active) {
+          setLoading(false)
+          setRefreshing(false)
+        }
+      }
+    }, error => {
+      if (!active) return
+      console.error("No se pudieron actualizar estaciones e impresoras", error)
+      setLoadFailed(true)
+    })
+    refresh.current = queue.request
+
+    const recover = () => { void queue.request() }
+    const listener = ({type}: WSEventParsed) => {
+      if (type === WSEvent.STATION_UPDATED || type === WSEvent.PRINTER_UPDATED) {
+        recover()
+      }
+    }
+
+    wsService.subscribe(listener)
+    wsService.connect()
+    window.addEventListener("focus", recover)
+    window.addEventListener("online", recover)
+    // Redis Pub/Sub no conserva mensajes para clientes desconectados.
+    const timer = window.setInterval(recover, 30000)
+    recover()
+
     return () => {
+      active = false
       mounted.current = false
-      requestSequence.current += 1
+      queue.dispose()
+      wsService.unsubscribe(listener)
+      window.removeEventListener("focus", recover)
+      window.removeEventListener("online", recover)
+      window.clearInterval(timer)
     }
   }, [])
+
+  const fetchData = () => refresh.current()
+
+  const editingConflict = stationChangedSinceEdit(editingStation, stations)
 
   const resetForm = () => {
     setEditingStation(null)
@@ -81,7 +114,7 @@ export default function StationsPage() {
   }
 
   const editStation = (station: Station) => {
-    if (operationLock.current || loading || loadFailed) return
+    if (operationLock.current || loading || refreshing || loadFailed) return
     const mode = stationMode(station)
     if (mode === null) {
       showToast("La estación no tiene un canal de producción válido.")
@@ -99,7 +132,11 @@ export default function StationsPage() {
   }
 
   const saveStation = async () => {
-    if (operationLock.current || loading || loadFailed) return
+    if (operationLock.current || loading || refreshing || loadFailed) return
+    if (editingConflict) {
+      showToast("La estación cambió durante la edición. Revise los datos antes de volver a editar.")
+      return
+    }
     const change = buildStationChange(draft, editingStation, printers)
     if (change.kind === "error") {
       showToast(change.message)
@@ -147,7 +184,7 @@ export default function StationsPage() {
   }
 
   const setStationActive = async (station: Station) => {
-    if (operationLock.current || loading || loadFailed) return
+    if (operationLock.current || loading || refreshing || loadFailed) return
     // No mezclar una modificación de estado con un borrador de la misma estación.
     if (editingStation?.id === station.id) {
       showToast("Guarde o cancele la edición antes de cambiar el estado.")
@@ -253,8 +290,16 @@ export default function StationsPage() {
           )}
           {usesPrinter && selectedUnavailable && (
             <p role="status">
-              La impresora asignada no está activa. Puedes conservar la configuración
-              y editar sólo el nombre, o seleccionar una activa para cambiar la modalidad.
+              {editingStation && change.kind !== "error"
+                ? "La impresora asignada no está activa. Puedes conservar la configuración y editar sólo el nombre."
+                : "La impresora seleccionada ya no está disponible. Selecciona una activa para guardar."}
+            </p>
+          )}
+          {editingConflict && (
+            <p role="alert">
+              Otro cambio modificó la estación desde que abriste el formulario.
+              Tu borrador se conserva, pero no se puede guardar sobre esta versión.
+              Anota tus cambios, cancela la edición y vuelve a abrir la estación actualizada.
             </p>
           )}
           {configurationChanged && (
@@ -266,7 +311,7 @@ export default function StationsPage() {
           )}
           <div className="admin-form-row">
             <button className="btn btn-primary" type="submit"
-              disabled={disabled || change.kind === "error"}>
+              disabled={disabled || refreshing || editingConflict || change.kind === "error"}>
               {saving ? "Procesando..." : editingStation ? "Actualizar" : "Crear"}
             </button>
             {editingStation && (
@@ -275,7 +320,7 @@ export default function StationsPage() {
                 Cancelar
               </button>
             )}
-            <button type="button" className="btn btn-secondary" disabled={loading || saving}
+            <button type="button" className="btn btn-secondary" disabled={loading || saving || refreshing}
               onClick={() => { void fetchData() }}>
               Actualizar lista
             </button>
@@ -312,10 +357,10 @@ export default function StationsPage() {
                 </td>
                 <td>
                   <div className="admin-table-actions">
-                    <button type="button" className="btn btn-secondary" disabled={disabled}
+                    <button type="button" className="btn btn-secondary" disabled={disabled || refreshing}
                       onClick={() => editStation(station)}>Editar</button>
                     <button type="button" className={station.active ? "btn btn-danger" : "btn btn-success"}
-                      disabled={disabled || editingStation?.id === station.id}
+                      disabled={disabled || refreshing || editingStation?.id === station.id}
                       onClick={() => { void setStationActive(station) }}>
                       {station.active ? "Desactivar" : "Activar"}
                     </button>

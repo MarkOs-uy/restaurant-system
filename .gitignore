@@ -85,3 +85,4 @@ monitor-marcha/venv/
 # Directorio de pruebas de impresoras
 # -----------------------------------------------------------------------------
 test-printer-locks/
+printer-locks/

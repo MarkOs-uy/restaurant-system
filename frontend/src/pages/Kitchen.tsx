@@ -94,6 +94,7 @@ function KitchenStationPage({ station }: { station: number }) {
           "station_id" in data && data.station_id != null &&
           Number(data.station_id) !== station) return
       switch (type) {
+        case WSEvent.STATION_UPDATED:
         case WSEvent.NEW_ITEM:
         case WSEvent.ORDER_UPDATED:
         case WSEvent.ORDER_STATUS_CHANGED:

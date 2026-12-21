@@ -2,6 +2,9 @@ import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 
 import { apiFetch } from "../api"
+import { wsService } from "../services/wsService"
+import { WSEvent } from "../types/webSocketEvents"
+import type { WSEventParsed } from "../ws"
 import type { Station } from "../types/station"
 import type { KitchenItem } from "../types/kitchen"
 import { createRefreshQueue } from "../utils/refreshQueue"
@@ -57,6 +60,21 @@ export default function KitchenStations() {
     })
 
     const recover = () => { void queue.request() }
+    const listener = ({type}: WSEventParsed) => {
+      switch (type) {
+        case WSEvent.STATION_UPDATED:
+        case WSEvent.NEW_ITEM:
+        case WSEvent.ORDER_UPDATED:
+        case WSEvent.ORDER_STATUS_CHANGED:
+        case WSEvent.ORDER_CLOSED:
+        case WSEvent.ITEM_STATUS_CHANGED:
+          recover()
+          break
+      }
+    }
+    wsService.subscribe(listener)
+    wsService.connect()
+    const timer = window.setInterval(recover, 30000)
     window.addEventListener("focus", recover)
     window.addEventListener("online", recover)
     recover()
@@ -64,6 +82,8 @@ export default function KitchenStations() {
     return () => {
       active = false
       queue.dispose()
+      wsService.unsubscribe(listener)
+      window.clearInterval(timer)
       window.removeEventListener("focus", recover)
       window.removeEventListener("online", recover)
     }

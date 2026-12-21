@@ -2,8 +2,11 @@ from sqlalchemy.orm import Session
 
 from sqlalchemy.exc import (
     IntegrityError,
-    SQLAlchemyError,
 )
+
+from app.domain.events.websocket import WSEvent
+from app.services.event_service import EventService
+from app.models.user import UserRole
 
 from app.domain.errors.base import DomainError
 
@@ -262,6 +265,22 @@ class StationService:
 
         try:
 
+            # Persistir el evento en la misma transacción que el recurso.
+            # El flush obtiene el ID de las altas y valida las restricciones.
+            if station.id is None or self.db.is_modified(
+                station, include_collections=False
+            ):
+                self.db.flush()
+                events = EventService(self.db)
+                for role in (UserRole.ADMIN, UserRole.KITCHEN):
+                    events.emit(
+                        restaurant_id=station.restaurant_id,
+                        event_type=WSEvent.STATION_UPDATED,
+                        payload={"station_id": station.id},
+                        target="role",
+                        target_id=role.value,
+                    )
+
             self.db.commit()
 
         except IntegrityError as exc:
@@ -310,7 +329,7 @@ class StationService:
 
             raise
 
-        except SQLAlchemyError:
+        except Exception:
 
             self.db.rollback()
 
