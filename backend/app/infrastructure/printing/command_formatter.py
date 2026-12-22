@@ -239,6 +239,7 @@ class CommandFormatter:
                 self._format_text(
                     f"{item.quantity} x {item.product_name}",
                     bold=True,
+                    size=PrintTextSize.DOUBLE,
                 )
             )
 
