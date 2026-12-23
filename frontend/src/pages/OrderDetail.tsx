@@ -7,6 +7,16 @@ import {
   getPendingDispatchOperation
 } from "../services/orderDispatch"
 
+import {
+  beginCancellation,
+  confirmStoredCancellation,
+  getPendingCancellations,
+  CANCELLATION_STORAGE_CHANGED,
+  CancellationOperationChanged,
+  isDefinitiveCancellationRejection,
+  type PendingCancellation
+} from "../services/orderCancellation"
+
 import { handleApiError } from "../utils/handleApiError"
 import type { ApiError } from "../types/apiError"
 
@@ -292,6 +302,16 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
   const [cancellationReason, setCancellationReason] = useState("")
 
   const [cancelling, setCancelling] = useState(false)
+  const cancellationLock = useRef(false)
+  const [pendingCancellations, setPendingCancellations] =
+    useState<PendingCancellation[]>([])
+  const [cancellationStorageError, setCancellationStorageError] = useState(false)
+  const [cancellationSyncFailed, setCancellationSyncFailed] = useState(false)
+  const canCancelOrders = role === UserRole.ADMIN || role === UserRole.WAITER
+  const cancellationBlocksOrder = canCancelOrders && (
+    cancelling || pendingCancellations.length > 0 ||
+    cancellationStorageError || cancellationSyncFailed
+  )
 
   const [sendingToKitchen, setSendingToKitchen] = useState(false)
 
@@ -348,6 +368,58 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
     }
   }, [id])
 
+  // Recuperación explícita, también en órdenes terminales. Los eventos
+  // de producción refrescan la vista, pero NO confirman una identidad UUID.
+  useEffect(() => {
+    const sync = () => {
+      if (!id || !canCancelOrders) {
+        setPendingCancellations([])
+        setCancellationStorageError(false)
+        return
+      }
+      try {
+        setPendingCancellations(getPendingCancellations(id))
+        setCancellationStorageError(false)
+      } catch (error) {
+        setPendingCancellations([])
+        setCancellationStorageError(true)
+        console.error("No se pudo leer la cancelación pendiente", error)
+      }
+    }
+    sync()
+    const events = ["storage", "focus", "online", "authChanged", CANCELLATION_STORAGE_CHANGED]
+    events.forEach(event => window.addEventListener(event, sync))
+    return () => events.forEach(event => window.removeEventListener(event, sync))
+  }, [id, canCancelOrders])
+
+  useEffect(() => {
+    if (pendingCancellations.length > 0 && !cancellationLock.current) {
+      setCancellationTarget(null)
+      setCancellationReason("")
+    }
+  }, [pendingCancellations.length])
+
+  // Consultar almacenamiento en el momento de actuar: el estado de React
+  // puede no haber recibido todavía el evento de otra pestaña.
+  const cancellationPreventsMutation = (): boolean => {
+    if (!canCancelOrders || !id) return false
+    if (cancellationLock.current || cancellationSyncFailed) return true
+    try {
+      const pending = getPendingCancellations(id)
+      setPendingCancellations(pending)
+      setCancellationStorageError(false)
+      if (pending.length > 0) {
+        showToast("Verifica primero la cancelación pendiente.")
+        return true
+      }
+      return false
+    } catch (error) {
+      setCancellationStorageError(true)
+      showToast("No se puede acceder al registro de cancelaciones.")
+      return true
+    }
+  }
+
   /**
    * Obtiene la orden actual desde el backend y normaliza
    * sus valores monetarios.
@@ -372,6 +444,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
       if (isCurrent()) {
         setOrder(normalizeOrder(data))
         setDeliverySyncFailed(false)
+        setCancellationSyncFailed(false)
       }
     } catch (error: unknown) {
       if (!isCurrent()) return
@@ -410,6 +483,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
    * el backend la crea y devuelve su identificador.
    */
   const addProduct = async (productId: number) => {
+    if (cancellationPreventsMutation()) return
     const quantity = quantities[productId] || 1
     const note = notes[productId]?.trim() || null
 
@@ -475,6 +549,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
     itemId: number
   ) => {
     if (!order) return
+    if (cancellationPreventsMutation()) return
 
     const activeItems = order.items.filter(
       item =>
@@ -516,6 +591,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
    * mientras una actualización anterior sigue en curso.
    */
   const updateQuantity = async (itemId: number, quantity: number) => {
+    if (cancellationPreventsMutation()) return
     if (updating.current) return
     updating.current = true
     try {
@@ -530,6 +606,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
    * Confirma la entrega de un ítem elegible según la API.
    */
   const markDelivered = async (itemId: number) => {
+    if (cancellationPreventsMutation()) return
     if (
       !canDeliver || deliveryLock.current || deliverySyncFailed ||
       order?.status === OrderStatus.CLOSED ||
@@ -583,6 +660,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
    * Registra un pago para la orden actual.
    */
   const registerPayment = async (method: PaymentMethod) => {
+    if (cancellationPreventsMutation()) return
     if (!id) return
 
     const amount = Number(paymentAmount)
@@ -602,6 +680,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
    * todavía permanece abierta.
    */
   const cancelPayment = async (paymentId: number) => {
+    if (cancellationPreventsMutation()) return
     await apiFetch(`/orders/payments/${paymentId}`,{method: "DELETE"})
     await fetchOrder()
   }
@@ -611,6 +690,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
    * de pago completo e ítems entregados.
    */
   const closeOrder = async () => {
+    if (cancellationPreventsMutation()) return
     if (!id) return
     await apiFetch(`/orders/${id}/close`,{method: "POST"})
     await fetchOrder()
@@ -644,6 +724,10 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
         }
         return
       }
+
+      // Un despacho ya pendiente puede verificarse aunque exista una
+      // cancelación pendiente; no iniciar uno nuevo mientras ésta se resuelve.
+      if (cancellationLock.current || (!storedOperation && cancellationPreventsMutation())) return
 
       const terminal =
         order?.status === OrderStatus.CLOSED ||
@@ -730,6 +814,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
    * Abre y Cierra el modal de Cancelación de items y ordenes
    */
   const openItemCancellation = (itemId: number, productName: string) => {
+    if (!canCancelOrders || !order || orderLocked || cancellationPreventsMutation()) return
     const activeItems = items.filter(
       item =>
         item.status !== OrderItemStatus.CANCELLED
@@ -746,12 +831,13 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
   }
 
   const openOrderCancellation = () => {
+    if (!canCancelOrders || !order || orderLocked || cancellationPreventsMutation()) return
     setCancellationReason("")
     setCancellationTarget({type: "order"})
   }
 
   const closeCancellationModal = () => {
-    if (cancelling) return
+    if (cancellationLock.current) return
     setCancellationTarget(null)
     setCancellationReason("")
   }
@@ -759,51 +845,87 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
   /**
    * Confirma la cancelación
    */
-  const confirmCancellation = async () => {
-    if (!cancellationTarget) return
-
-    const reason = cancellationReason.trim()
-
-    if (!reason) {showToast("Debe indicar un motivo para la cancelación")
+  const confirmCancellation = async (retry?: PendingCancellation) => {
+    if (!id || !canCancelOrders || cancellationLock.current || !mounted.current) return
+    if (dispatchInProgress.current || deliveryLock.current || updating.current) {
+      showToast("Espera a que termine la operación en curso.")
       return
     }
+    if (!retry) {
+      if (!order || order.id !== id || orderLocked || !cancellationTarget) return
+      if (!cancellationReason.trim() || cancellationReason.trim().length > 500) {
+        showToast("Indica un motivo de cancelación de hasta 500 caracteres.")
+        return
+      }
+      if (cancellationPreventsMutation()) return
+    }
+
+    // Se adquiere antes de escribir localStorage y antes del primer await.
+    cancellationLock.current = true
+    setCancelling(true)
+    let operation: PendingCancellation | undefined = retry
 
     try {
-      setCancelling(true)
-
-      if (cancellationTarget.type === "item") {
-        await apiFetch(
-          `/order-items/${cancellationTarget.itemId}/cancel`,
-          {
-            method: "PATCH",
-            body: {
-              reason
-            }
-          }
-        )
-      } else {
-        if (!orderId) return
-
-        await apiFetch(
-          `/orders/${orderId}/cancel`,
-          {
-            method: "PATCH",
-            body: {
-              reason
-            }
-          }
+      if (!operation) {
+        // No iniciar una cancelación nueva si hay un despacho sin confirmar.
+        // Los replays existentes pueden resolverse independientemente.
+        if (getPendingDispatchOperation(id) !== null) {
+          showToast("Verifica primero el despacho pendiente.")
+          return
+        }
+        if (!cancellationTarget) return
+        operation = beginCancellation(
+          id,
+          cancellationTarget.type === "item" ? cancellationTarget.itemId : null,
+          cancellationReason
         )
       }
 
+      // Ya quedó persistida la intención: el panel de recuperación sustituye
+      // al modal. No volver a pedir ni modificar el motivo en un reintento.
       setCancellationTarget(null)
       setCancellationReason("")
+      await confirmStoredCancellation(operation)
 
-      await fetchOrder()
-
-    } catch {
-      // apiFetch ya mostró el error.
+      if (mounted.current) {
+        toast.success("Cancelación confirmada")
+        setCancellationSyncFailed(true)
+        try {
+          await fetchOrder(true)
+        } catch (error) {
+          if (mounted.current) {
+            console.error("Cancelación confirmada; falló la actualización", error)
+            showToast("Cancelación registrada. Actualiza la orden.")
+          }
+        }
+      }
+    } catch (error: unknown) {
+      if (!mounted.current) return
+      if (error instanceof CancellationOperationChanged) {
+        showToast("La cancelación pendiente cambió. Comprueba la orden.")
+        setCancellationSyncFailed(true)
+        await fetchOrder(true).catch(console.error)
+      } else if (!operation) {
+        console.error("No se pudo conservar la cancelación", error)
+        showToast("No se inició la cancelación. Comprueba el almacenamiento.")
+      } else if (isDefinitiveCancellationRejection(error)) {
+        handleApiError(error)
+        setCancellationSyncFailed(true)
+        await fetchOrder(true).catch(console.error)
+      } else if (isApiError(error) && error.code === "order_cancellation_idempotency_conflict") {
+        showToast("Conflicto de cancelación. Solicita revisión al administrador.")
+      } else if (isApiError(error) && (error.status === 401 || error.status === 403)) {
+        showToast("No se pudo verificar la cancelación con esta sesión.")
+      } else {
+        console.error("No se pudo confirmar la cancelación", error)
+        showToast("Cancelación sin confirmar. Verifica la operación pendiente.")
+      }
     } finally {
-      setCancelling(false)
+      cancellationLock.current = false
+      if (mounted.current) {
+        setCancelling(false)
+      }
+      window.dispatchEvent(new Event(CANCELLATION_STORAGE_CHANGED))
     }
   }
 
@@ -913,7 +1035,8 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
     status !== OrderStatus.CLOSED &&
     status !== OrderStatus.CANCELLED &&
     !delivering &&
-    !deliverySyncFailed
+    !deliverySyncFailed &&
+    !cancellationBlocksOrder
   const hasPendingItems =
     items.some(i => i.status === OrderItemStatus.PENDING)
 
@@ -947,12 +1070,13 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
   /**
    * Condiciones para desabilitar descuentos y agregar productos
    */
-  const orderLocked = order?.status === OrderStatus.CLOSED || order?.status === OrderStatus.CANCELLED
+  const orderLocked = order?.status === OrderStatus.CLOSED || order?.status === OrderStatus.CANCELLED || cancellationBlocksOrder
 
   /**
    * Persiste el descuento monetario aplicado a la orden.
    */
   const setOrderDiscount = async (amount: number) => {
+    if (cancellationPreventsMutation()) return
     if (!order) return
     await apiFetch(`/orders/${order.id}/discount?discount=${amount}`,{method: "PUT"})
     setDiscount("")
@@ -1037,6 +1161,53 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
           </div>
         )}
 
+        {canCancelOrders && cancellationStorageError && (
+          <div className="order-section" role="alert">
+            No se puede leer el registro local de cancelaciones.
+            No borres sus datos; comprueba el almacenamiento o solicita asistencia.
+            <button type="button" className="btn btn-secondary"
+              onClick={() => window.dispatchEvent(new Event(CANCELLATION_STORAGE_CHANGED))}>
+              Volver a comprobar
+            </button>
+          </div>
+        )}
+
+        {canCancelOrders && pendingCancellations.length > 0 && (
+          <section className="order-section" aria-label="Cancelaciones pendientes">
+            <h2>Cancelación sin confirmar</h2>
+            <p role="status">Verifica el resultado con el mismo motivo e identificador. Si aún no se registró, se completará la solicitud original.</p>
+            {pendingCancellations.map(operation => (
+              <div key={operation.operationId} className="order-draft-notice">
+                <p>
+                  <strong>
+                    {operation.itemId === null
+                      ? "Orden completa"
+                      : items.find(item => item.id === operation.itemId)?.product_name ??
+                        `Ítem #${operation.itemId}`}
+                  </strong>
+                </p>
+                <p>Motivo: {operation.reason}</p>
+                <button type="button" className="btn btn-danger"
+                  disabled={cancelling || sendingToKitchen || delivering || cancellationStorageError}
+                  aria-busy={cancelling}
+                  onClick={() => { void confirmCancellation(operation) }}>
+                  {cancelling ? "Verificando..." : "Verificar cancelación"}
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {canCancelOrders && cancellationSyncFailed && (
+          <div className="order-section" role="status">
+            Actualiza la orden para continuar.
+            <button type="button" className="btn btn-secondary"
+              onClick={() => { void fetchOrder().catch(console.error) }}>
+              Actualizar orden
+            </button>
+          </div>
+        )}
+
         {/* PEDIDO */}
         <section className="order-section">
           <div className="order-section__header">
@@ -1085,6 +1256,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
                   <div className="order-item__quantity">
                     <button
                       className="btn btn-icon"
+                      disabled={orderLocked}
                       onClick={() => updateQuantity(item.id, Math.max(1, item.quantity - 1))}
                     >
                       −
@@ -1094,6 +1266,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
                     <button
                       className="btn btn-icon"
+                      disabled={orderLocked}
                       onClick={() => updateQuantity(item.id, item.quantity + 1)}
                     >
                       +
@@ -1122,13 +1295,14 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
                       type="button"
                       className="btn btn-icon btn-danger"
                       title="Eliminar ítem"
+                      disabled={orderLocked}
                       onClick={() => {if (order) {void removeItem(order.id, item.id)}}}
                     >
                       ❌
                     </button>
                   )}
 
-                  {canCancelItem(item.status) && (
+                  {canCancelOrders && !orderLocked && canCancelItem(item.status) && (
                     <button
                       className="btn btn-danger"
                       onClick={() => openItemCancellation(item.id, item.product_name)}
@@ -1190,7 +1364,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
                 type="button"
                 className="btn btn-kitchen order-primary-action"
                 onClick={() => { void sendToKitchen() }}
-                disabled={sendingToKitchen}
+                disabled={sendingToKitchen || cancelling || (!hasUnresolvedDispatch && cancellationBlocksOrder)}
                 aria-busy={sendingToKitchen}
               >
                 {sendingToKitchen
@@ -1291,6 +1465,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
                         type="button"
                         className="btn btn-icon btn-danger"
                         title="Cancelar pago"
+                        disabled={orderLocked}
                         onClick={() =>
                           cancelPayment(payment.id)
                         }
@@ -1332,12 +1507,14 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
                   min="0"
                   placeholder="Monto"
                   value={paymentAmount}
+                  disabled={orderLocked}
                   onChange={e => setPaymentAmount(e.target.value)}
                 />
 
                 <div className="payment-methods">
                   <button
                     className="btn btn-payment-cash"
+                    disabled={orderLocked}
                     onClick={() => registerPayment(PaymentMethod.CASH)}
                   >
                     💵 Efectivo
@@ -1345,6 +1522,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
                   <button
                     className="btn btn-payment-card"
+                    disabled={orderLocked}
                     onClick={() => registerPayment(PaymentMethod.CARD)}
                   >
                     💳 Tarjeta
@@ -1352,6 +1530,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
                   <button
                     className="btn btn-payment-transfer"
+                    disabled={orderLocked}
                     onClick={() => registerPayment(PaymentMethod.TRANSFER)}
                   >
                     🏦 Transferencia
@@ -1359,6 +1538,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
                   <button
                     className="btn btn-payment-other"
+                    disabled={orderLocked}
                     onClick={() => registerPayment(PaymentMethod.OTHER)}
                   >
                     🤝 Otro
@@ -1369,9 +1549,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
         </section>
 
         {/* CANCELAR ORDEN */}
-        {order &&
-          order.status !== OrderStatus.CLOSED &&
-          order.status !== OrderStatus.CANCELLED && (
+        {canCancelOrders && order && !orderLocked && (
             <button
               className="btn btn-danger"
               onClick={openOrderCancellation}
@@ -1569,6 +1747,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
                 <textarea
                   value={cancellationReason}
+                  disabled={cancelling}
                   onChange={event =>
                     setCancellationReason(
                       event.target.value
@@ -1597,9 +1776,9 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
               <button
                 className="btn btn-danger"
-                onClick={confirmCancellation}
+                onClick={() => { void confirmCancellation() }}
                 disabled={
-                  cancelling ||
+                  cancelling || cancellationBlocksOrder || sendingToKitchen || delivering ||
                   !cancellationReason.trim()
                 }
               >

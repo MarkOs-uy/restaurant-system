@@ -17,6 +17,10 @@ import { showToast } from "./showToast"
 // --------------------------------------------------------------------------------------
 function extractApiError(error: unknown): ApiError {
 
+    if (typeof error !== "object" || error === null) {
+        return { message: typeof error === "string" ? error : "Error inesperado" }
+    }
+
     const err = error as {
         response?: {
             data?: {
@@ -28,6 +32,8 @@ function extractApiError(error: unknown): ApiError {
         }
         code?: unknown
         message?: unknown
+        context?: unknown
+        status?: unknown
     }
 
     const rawCode =
@@ -45,7 +51,8 @@ function extractApiError(error: unknown): ApiError {
                 ? err.message
                 : "Error inesperado"
 
-    const rawContext = err.response?.data?.context
+    const rawContext = err.response?.data?.context ?? err.context
+    const rawStatus = err.response?.status ?? err.status
 
     return {
         code,
@@ -53,7 +60,7 @@ function extractApiError(error: unknown): ApiError {
         context: isRecord(rawContext)
             ? rawContext
             : undefined,
-        status: err.response?.status
+        status: typeof rawStatus === "number" ? rawStatus : undefined
     }
 }
 
@@ -119,6 +126,15 @@ function mapErrorToMessage(error: ApiError): string {
 
         [ErrorCode.INVALID_TRANSITION]:
             "Transición de orden inválida",
+
+        [ErrorCode.ORDER_CANCELLATION_IDEMPOTENCY_CONFLICT]:
+            "La identidad de cancelación está en conflicto. Solicita revisión.",
+
+        [ErrorCode.ORDER_CANCELLATION_BUSY]:
+            "La orden está ocupada. Verifica la cancelación pendiente.",
+
+        [ErrorCode.ORDER_CANCELLATION_TIMEOUT]:
+            "La cancelación excedió el tiempo de espera. Verifica la operación pendiente.",
 
         // ORDER ITEMS
         [ErrorCode.ITEM_NOT_FOUND]:

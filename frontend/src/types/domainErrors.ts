@@ -13,6 +13,9 @@ export const ErrorCode = {
   ORDER_EMPTY: "order_empty",
   ORDER_HAS_REMAINING_BALANCE: "order_has_remaining_balance",
   INVALID_TRANSITION: "invalid_transition",
+  ORDER_CANCELLATION_IDEMPOTENCY_CONFLICT: "order_cancellation_idempotency_conflict",
+  ORDER_CANCELLATION_BUSY: "order_cancellation_busy",
+  ORDER_CANCELLATION_TIMEOUT: "order_cancellation_timeout",
 
 //ITEMS
   ITEM_NOT_FOUND: "item_not_found",
