@@ -12,6 +12,7 @@ from sqlalchemy import (
     Boolean,
     ForeignKeyConstraint,
     CheckConstraint,
+    UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 import enum
@@ -254,6 +255,11 @@ class OrderItem(Base):
             "restaurant_id",
             "production_station_id",
             "status",
+        ),
+
+        UniqueConstraint(
+            "restaurant_id", "order_id", "id",
+            name="uq_order_item_restaurant_order_id",
         ),
 
     )

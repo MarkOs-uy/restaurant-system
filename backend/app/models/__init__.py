@@ -16,6 +16,7 @@ from .system_settings import SystemSettings
 from .printer import Printer
 from .print_job import PrintJob
 from .print_job_action import PrintJobAction
+from .order_cancellation import OrderCancellation
 
 from .enums import (
     BackupFrequency,

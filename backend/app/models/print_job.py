@@ -209,6 +209,13 @@ class PrintJob(Base):
     )
 
     # -----------------------------------------------------------------
+    # Cancelaciones
+    # -----------------------------------------------------------------
+
+    cancellation_id = Column(Integer, nullable=True)
+    cancellation_of_id = Column(Integer, nullable=True)
+
+    # -----------------------------------------------------------------
     # Restricciones e índices
     # -----------------------------------------------------------------
 
@@ -417,6 +424,32 @@ class PrintJob(Base):
             postgresql_where=text(
                 "status = 'PROCESSING'"
             ),
+        ),
+
+        UniqueConstraint(
+            "restaurant_id", "order_id", "station_id", "printer_id", "id",
+            name="uq_print_job_cancellation_route",
+        ),
+        UniqueConstraint(
+            "restaurant_id", "cancellation_id", "cancellation_of_id",
+            name="uq_print_job_cancellation_source",
+        ),
+        ForeignKeyConstraint(
+            ["restaurant_id", "order_id", "cancellation_id"],
+            ["order_cancellations.restaurant_id", "order_cancellations.order_id", "order_cancellations.id"],
+            name="fk_print_job_cancellation_operation",
+        ),
+        ForeignKeyConstraint(
+            ["restaurant_id", "order_id", "station_id", "printer_id", "cancellation_of_id"],
+            ["print_jobs.restaurant_id", "print_jobs.order_id", "print_jobs.station_id", "print_jobs.printer_id", "print_jobs.id"],
+            name="fk_print_job_cancellation_source",
+        ),
+        CheckConstraint(
+            "(cancellation_id IS NULL AND cancellation_of_id IS NULL) OR "
+            "(cancellation_id IS NOT NULL AND cancellation_of_id IS NOT NULL "
+            "AND ticket_type = 'CANCELLATION' AND reprint_of_id IS NULL "
+            "AND cancellation_of_id < id)",
+            name="ck_print_job_cancellation_link",
         ),
 
     )

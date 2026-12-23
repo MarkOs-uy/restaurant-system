@@ -15,6 +15,7 @@ class ErrorCode(str, Enum):
     ORDER_EMPTY = "order_empty"
     ORDER_HAS_REMAINING_BALANCE = "order_has_remaining_balance"
     INVALID_TRANSITION = "invalid_transition"
+    ORDER_CANCELLATION_IDEMPOTENCY_CONFLICT = "order_cancellation_idempotency_conflict"
 
     # ORDER ITEMS
     ITEM_NOT_FOUND = "item_not_found"
