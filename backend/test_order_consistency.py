@@ -420,7 +420,7 @@ def isolation(f):
             expect_error(lambda db:OrderService(db).get_order_for_update(oi,a.rid),ErrorCode.ORDER_NOT_FOUND)
             expect_error(lambda db:OrderService(db).get_item_for_update(ii,a.rid),ErrorCode.ITEM_NOT_FOUND)
             expect_error(lambda db:OrderService(db).update_item_quantity(a.rid,ii,5),ErrorCode.ITEM_NOT_FOUND)
-            expect_error(lambda db:OrderItemService(db).cancel_item(ii,'Prueba',db.get(User,a.waiter)),ErrorCode.ITEM_NOT_FOUND,operation_id=uuid4())
+            expect_error(lambda db:OrderItemService(db).cancel_item(ii,'Prueba',db.get(User,a.waiter),operation_id=uuid4()),ErrorCode.ITEM_NOT_FOUND)
         assert state(f,oid).items[0].quantity==state(other,oid2).items[0].quantity==1
     finally:
         cleanup(other)
