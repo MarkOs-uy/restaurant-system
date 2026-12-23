@@ -2,6 +2,7 @@ import logging
 
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
+from uuid import UUID
 
 from sqlalchemy.orm import (
     Session,
@@ -17,6 +18,8 @@ from app.domain.order.order_transitions import (
 from app.domain.order.constants import ACTIVE_ORDER_STATUSES
 
 from app.domain.errors.base import DomainError
+from app.domain.printing.cancellation_job_service import CancellationJobService
+from app.domain.printing.cancellation_transaction import cancellation_transaction
 from app.domain.errors.error_codes import ErrorCode
 from app.domain.events.websocket import WSEvent
 from app.domain.cash_register.cash_register_lock import acquire_cash_register_lifecycle_lock
@@ -897,20 +900,32 @@ class OrderService:
     # -------------------------
     # Cancelar orden
     # -------------------------
-    def cancel_order(self, order: Order, user_id: int, reason: str) -> OrderResponse:
-        reason = reason.strip()
-        if not reason:
-            raise DomainError(
-                "Debe indicar un motivo para cancelar la orden",
-                ErrorCode.INVALID_OPERATION,
-                context={
-                    "order_id": order.id
-                }
-            )
-        order = self.get_order_for_update(
-            order_id=order.id,
+    def cancel_order(
+        self, order: Order, user_id: int, reason: str, *, operation_id: UUID,
+    ) -> OrderResponse:
+        with cancellation_transaction(self.db, operation_id):
+            return self._cancel_order(order, user_id, reason, operation_id)
+
+    def _cancel_order(
+        self, order: Order, user_id: int, reason: str, operation_id: UUID,
+    ) -> OrderResponse:
+        cancellation = CancellationJobService(self.db)
+        prepared = cancellation.prepare(
             restaurant_id=order.restaurant_id,
+            order_id=order.id,
+            actor_id=user_id,
+            operation_id=operation_id,
+            target_item_id=None,
+            reason=reason,
         )
+        order = prepared.order
+        reason = prepared.reason
+
+        if prepared.is_replay:
+            response = self.to_order_response(order)
+            self.db.commit()
+            return response
+
         # --------------------------------------------------
         # Estados finales
         # --------------------------------------------------
@@ -998,6 +1013,9 @@ class OrderService:
             for item in order.items
             if item.status != OrderItemStatus.CANCELLED
         ]
+
+        # Planificar y persistir ANTES de modificar los estados históricos.
+        cancellation.register(prepared, cancelled_at=cancelled_at)
 
         affected_station_ids = set()
 
@@ -1098,9 +1116,10 @@ class OrderService:
         # - eventos Outbox
         # todo dentro de la misma transacción.
         # --------------------------------------------------
+        self.db.flush()
+        response = self.to_order_response(order)
         self.db.commit()
-        self.db.refresh(order)
-        return self.to_order_response(order)
+        return response
 
     # -------------------------
     # Eliminar item de la orden

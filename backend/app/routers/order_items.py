@@ -74,5 +74,6 @@ def cancel_order_item(
     return service.cancel_item(
         item_id=item_id,
         reason=data.reason,
-        user=user
+        user=user,
+        operation_id=data.operation_id,
     )

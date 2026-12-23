@@ -26,10 +26,9 @@ class OrderStatusUpdate(BaseSchema):
     status: OrderStatus
 
 class OrderCancel(BaseSchema):
-    reason: str = Field(
-        min_length=1,
-        max_length=500
-    )
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
+    reason: str = Field(min_length=1, max_length=500)
 
 class OrderSendToKitchenRequest(BaseSchema):
     model_config = ConfigDict(extra="forbid")

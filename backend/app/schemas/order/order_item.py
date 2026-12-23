@@ -1,7 +1,8 @@
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
+from pydantic import Field, ConfigDict
 
-from pydantic import Field
 from app.models.order_item import OrderItemStatus
 from ..base import BaseSchema
 
@@ -29,4 +30,6 @@ class OrderItemOut(BaseSchema):
 
 
 class OrderItemCancel(BaseSchema):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
     reason: str = Field(min_length=1, max_length=500)

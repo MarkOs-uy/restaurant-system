@@ -3,9 +3,11 @@ Requires test_order_consistency.py (D1.1-A) in the same directory.
 """
 import argparse
 import traceback
+
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 from time import monotonic, sleep
+from uuid import uuid4
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -70,7 +72,7 @@ def new_table(f):
 
 
 def cancel(db,f,oid):
-    s=OrderService(db); return s.cancel_order(s.get_order(oid,f.rid),f.waiter,'Prueba D1.1-B')
+    s=OrderService(db); return s.cancel_order(s.get_order(oid,f.rid),f.waiter,'Prueba D1.1-B', operation_id=uuid4())
 
 
 def close(db,f,oid):

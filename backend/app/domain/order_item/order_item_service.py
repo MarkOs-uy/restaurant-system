@@ -1,7 +1,9 @@
 import logging
 
 from datetime import datetime, timezone
+from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.domain.order.order_service import OrderService
@@ -13,6 +15,8 @@ from app.domain.order_item.production import (
     uses_screen,
 )
 from app.domain.errors.base import DomainError
+from app.domain.printing.cancellation_job_service import CancellationJobService
+from app.domain.printing.cancellation_transaction import cancellation_transaction
 from app.domain.errors.error_codes import ErrorCode
 from app.domain.events.websocket import WSEvent
 
@@ -20,7 +24,7 @@ from app.services.event_service import EventService
 
 from app.models.order_item import OrderItem, OrderItemStatus
 from app.models.user import User, UserRole
-from app.models.order import OrderStatus
+from app.models.order import Order, OrderStatus
 
 from app.schemas.order.order import OrderResponse
 
@@ -64,13 +68,12 @@ class OrderItemService:
     # -----------------------------------------------------------------------------
     # Procesar transición de estado del item y recalcular estado de la orden
     # -----------------------------------------------------------------------------
-    def _process_status_transition(
+    def _validate_status_transition(
         self,
         item: OrderItem,
         new_status: OrderItemStatus,
         user: User,
-        order_service: OrderService
-    ) -> OrderStatus:
+    ) -> None:
 
         order = item.order
 
@@ -152,6 +155,16 @@ class OrderItemService:
                     "to": new_status.value
                 }
             )
+
+    def _process_status_transition(
+        self,
+        item: OrderItem,
+        new_status: OrderItemStatus,
+        user: User,
+        order_service: OrderService,
+    ) -> OrderStatus:
+        self._validate_status_transition(item, new_status, user)
+        order = item.order
         previous_status = order.status
         item.status = new_status
         order_service._recalculate_status(order)
@@ -301,28 +314,62 @@ class OrderItemService:
     # Cancelar item
     # -------------------------
     def cancel_item(
-        self,
-        item_id: int,
-        reason: str,
-        user: User
+        self, item_id: int, reason: str, user: User, *, operation_id: UUID,
     ) -> OrderResponse:
+        with cancellation_transaction(self.db, operation_id):
+            return self._cancel_item(item_id, reason, user, operation_id)
 
+    def _cancel_item(
+        self, item_id: int, reason: str, user: User, operation_id: UUID,
+    ) -> OrderResponse:
         order_service = OrderService(self.db)
 
-        item = order_service.get_item_for_update(
-            item_id=item_id,
-            restaurant_id=user.restaurant_id,
-        )
-
-        order = item.order
-
-        reason = reason.strip()
-
-        if not reason:
+        # Sólo resolver identidad, SIN tomar lock todavía: UUID -> orden.
+        restaurant_id = user.restaurant_id
+        order_id = self.db.execute(
+            select(OrderItem.order_id)
+            .join(Order, Order.id == OrderItem.order_id)
+            .where(
+                OrderItem.id == item_id,
+                OrderItem.restaurant_id == restaurant_id,
+                Order.restaurant_id == restaurant_id,
+            )
+        ).scalar_one_or_none()
+        if order_id is None:
             raise DomainError(
-                "Debe indicar un motivo para cancelar el item",
-                ErrorCode.INVALID_OPERATION,
-                context={"item_id": item.id}
+                "Item not found", ErrorCode.ITEM_NOT_FOUND,
+                context={"item_id": item_id},
+            )
+
+        cancellation = CancellationJobService(self.db)
+        prepared = cancellation.prepare(
+            restaurant_id=restaurant_id,
+            order_id=order_id,
+            actor_id=user.id,
+            operation_id=operation_id,
+            target_item_id=item_id,
+            reason=reason,
+        )
+        order = prepared.order
+        user = prepared.actor
+        reason = prepared.reason
+
+        # El replay precede a las validaciones de estados finales.
+        if prepared.is_replay:
+            response = order_service.to_order_response(order)
+            self.db.commit()
+            return response
+
+        # Releer tras el bloqueo: un pendiente pudo eliminarse mientras esperábamos.
+        item = next(
+            (i for i in order.items
+             if i.id == item_id and i.restaurant_id == restaurant_id),
+            None,
+        )
+        if item is None:
+            raise DomainError(
+                "Item not found", ErrorCode.ITEM_NOT_FOUND,
+                context={"item_id": item_id},
             )
 
         # --------------------------------------------------
@@ -369,6 +416,12 @@ class OrderItemService:
         # - transición del item
         # - nuevo estado general de la orden
         # --------------------------------------------------
+        self._validate_status_transition(
+            item, OrderItemStatus.CANCELLED, user,
+        )
+        cancelled_at = datetime.now(timezone.utc)
+        cancellation.register(prepared, cancelled_at=cancelled_at)
+
         previous_order_status = (
             self._process_status_transition(
                 item=item,
@@ -381,10 +434,6 @@ class OrderItemService:
         # --------------------------------------------------
         # Auditoría del item
         # --------------------------------------------------
-        cancelled_at = datetime.now(
-            timezone.utc
-        )
-
         item.cancelled_at = cancelled_at
         item.cancelled_by_id = user.id
         item.cancellation_reason = reason
@@ -503,11 +552,7 @@ class OrderItemService:
         #
         # todo queda dentro de la misma transacción.
         # --------------------------------------------------
+        self.db.flush()
+        response = order_service.to_order_response(order)
         self.db.commit()
-
-        self.db.refresh(item)
-        self.db.refresh(order)
-
-        return order_service.to_order_response(
-            order
-        )
+        return response

@@ -13,6 +13,7 @@ from app.domain.order.order_dispatch_service import OrderDispatchService
 from app.domain.printing.print_job_service import PrintJobService
 from app.services.event_service import EventService
 from app.models.order_dispatch import OrderDispatch
+from app.models.order_cancellation import OrderCancellation
 from app.models.printer import Printer
 from app.models.cash_movement import CashMovement
 from app.models.enums import (
@@ -31,7 +32,7 @@ from test_active_order_consistency import compete, order_lock
 def empty():
     ensure_empty()
     with session() as db:
-        for model in (Printer, OrderDispatch, CashMovement):
+        for model in (Printer, OrderCancellation, OrderDispatch, CashMovement):
             assert db.scalar(select(func.count()).select_from(model)) == 0, model.__tablename__
 
 
@@ -40,7 +41,7 @@ def cleanup(f):
         r = db.get(Restaurant, f.rid)
         if r is None or r.name != f.name or not r.name.startswith(PREFIX):
             raise RuntimeError("Cleanup refused: unexpected restaurant identity")
-        for model in (PrintJobAction, PrintJob, EventOutbox, Payment,
+        for model in (PrintJobAction, PrintJob, OrderCancellation, EventOutbox, Payment,
                       OrderItem, OrderDispatch, Order, CashRegister,
                       Product, Category, ProductionStation, Printer, Table, User):
             db.execute(delete(model).where(model.restaurant_id == f.rid))

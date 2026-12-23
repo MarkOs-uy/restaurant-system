@@ -34,6 +34,7 @@ from app.models.production_station import ProductionStation
 from app.models.product import Product
 from app.models.order import Order, OrderStatus
 from app.models.order_item import OrderItem, OrderItemStatus
+from app.models.order_cancellation import OrderCancellation
 from app.models.payment import Payment, PaymentMethod
 from app.models.cash_register import CashRegister
 from app.models.event_outbox import EventOutbox
@@ -44,8 +45,8 @@ from app.schemas.order.payment import PaymentCreate
 
 D = Decimal
 PREFIX = 'TEST_ORDER_CONSISTENCY_'
-MODELS = (Restaurant, User, Table, Category, ProductionStation, Product,
-          Order, OrderDispatch, OrderItem, Payment, CashRegister, EventOutbox, PrintJob, PrintJobAction)
+MODELS = (Restaurant, User, Table, Category, ProductionStation, Product, Order,
+    OrderCancellation, OrderDispatch, OrderItem, Payment, CashRegister, EventOutbox, PrintJob, PrintJobAction)
 
 
 def configure(db):
@@ -112,7 +113,7 @@ def cleanup(f):
         r = db.get(Restaurant, f.rid)
         if r is None or r.name != f.name or not r.name.startswith(PREFIX):
             raise RuntimeError('Cleanup refused: unexpected restaurant identity')
-        for m in (PrintJobAction, PrintJob, EventOutbox, Payment, OrderItem, OrderDispatch, Order,
+        for m in (PrintJobAction, PrintJob, OrderCancellation, EventOutbox, Payment, OrderItem, OrderDispatch, Order,
                   CashRegister, Product, Category, ProductionStation, Table, User):
             db.execute(delete(m).where(m.restaurant_id == f.rid))
         db.execute(delete(Restaurant).where(Restaurant.id == f.rid))
@@ -406,7 +407,7 @@ def pay_reduce(f):
 def cancel_send(f):
     oid,_=seed(f)
     def cancel(db):
-        s=OrderService(db); return s.cancel_order(s.get_order(oid,f.rid),f.waiter,'Prueba')
+        s=OrderService(db); return s.cancel_order(s.get_order(oid,f.rid),f.waiter,'Prueba',operation_id=uuid4())
     controlled(f,oid,cancel,lambda db:send(db,f,oid),expected=ErrorCode.ORDER_ALREADY_CANCELLED)
     r=state(f,oid); assert r.status==OrderStatus.CANCELLED and all(i.status==OrderItemStatus.CANCELLED for i in r.items)
 
@@ -419,7 +420,7 @@ def isolation(f):
             expect_error(lambda db:OrderService(db).get_order_for_update(oi,a.rid),ErrorCode.ORDER_NOT_FOUND)
             expect_error(lambda db:OrderService(db).get_item_for_update(ii,a.rid),ErrorCode.ITEM_NOT_FOUND)
             expect_error(lambda db:OrderService(db).update_item_quantity(a.rid,ii,5),ErrorCode.ITEM_NOT_FOUND)
-            expect_error(lambda db:OrderItemService(db).cancel_item(ii,'Prueba',db.get(User,a.waiter)),ErrorCode.ITEM_NOT_FOUND)
+            expect_error(lambda db:OrderItemService(db).cancel_item(ii,'Prueba',db.get(User,a.waiter)),ErrorCode.ITEM_NOT_FOUND,operation_id=uuid4())
         assert state(f,oid).items[0].quantity==state(other,oid2).items[0].quantity==1
     finally:
         cleanup(other)

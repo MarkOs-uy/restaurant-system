@@ -581,6 +581,15 @@ ORDER_DISPATCH_HTTP_STATUS = {
     ErrorCode.ORDER_DISPATCH_TIMEOUT.value: 503,
 }
 
+# -------------------------------------------------------
+# Estados HTTP específicos de cancelación de órdenes
+# -------------------------------------------------------
+ORDER_CANCELLATION_HTTP_STATUS = {
+    ErrorCode.ORDER_CANCELLATION_IDEMPOTENCY_CONFLICT.value: 409,
+    ErrorCode.ORDER_CANCELLATION_BUSY.value: 503,
+    ErrorCode.ORDER_CANCELLATION_TIMEOUT.value: 503,
+    ErrorCode.PERMISSION_DENIED.value: 403,
+}
 
 # --------------------------------------------------------------------------------------
 # Manejadores globales de excepciones.
@@ -615,6 +624,17 @@ async def domain_error_handler(
     ):
         status_code = ORDER_DISPATCH_HTTP_STATUS.get(error_code, 400)
 
+    if (
+        request_path.endswith("/cancel")
+        and (
+            request_path.startswith("/api/orders/")
+            or request_path.startswith("/api/order-items/")
+        )
+    ):
+        status_code = ORDER_CANCELLATION_HTTP_STATUS.get(
+            error_code, status_code
+        )
+        
     return JSONResponse(
         status_code=status_code,
         content={

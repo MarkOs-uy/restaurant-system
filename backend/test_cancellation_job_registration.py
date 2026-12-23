@@ -57,20 +57,19 @@ def prepare(db, f, oid, op, iid=None, reason=REASON, actor=None):
 
 
 def register(db, f, oid, op, iid=None, reason=REASON, actor=None):
-    svc = CancellationJobService(db)
-    prepared = prepare(db, f, oid, op, iid, reason, actor)
-    row = svc.register(prepared, cancelled_at=STAMP)
-    rid = row.id
-    # Esta integración es sólo del test E1-B. El próximo bloque integrará
-    # prepare/registro en los servicios reales antes de su único commit.
-    if not prepared.is_replay:
-        if iid is None:
-            OrderService(db).cancel_order(prepared.order, prepared.actor.id, reason)
-        else:
-            OrderItemService(db).cancel_item(iid, reason, prepared.actor)
+    # E1-C: usar la verdadera operación, no registrar dos veces.
+    actor_id = f.waiter if actor is None else actor
+    if iid is None:
+        svc = OrderService(db)
+        svc.cancel_order(svc.get_order(oid, f.rid), actor_id, reason,
+                         operation_id=op)
     else:
-        db.commit()
-    return rid
+        OrderItemService(db).cancel_item(iid, reason, db.get(User, actor_id),
+                                         operation_id=op)
+    return db.scalar(select(OrderCancellation.id).where(
+        OrderCancellation.restaurant_id == f.rid,
+        OrderCancellation.operation_id == op,
+    ))
 
 
 def rows(f, oid):

@@ -222,7 +222,8 @@ def cancel_order(
     return service.cancel_order(
         order=order,
         user_id=user.id,
-        reason=data.reason
+        reason=data.reason,
+        operation_id=data.operation_id,
     )
 
 # -------------------------

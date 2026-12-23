@@ -2,6 +2,7 @@
 import argparse
 import traceback
 
+from uuid import uuid4
 from sqlalchemy import select
 from test_order_consistency import (
     session, run, create_fixture, seed, add, state, expect_error,
@@ -36,12 +37,12 @@ def reject(f, iid, status, code, actor=None):
 
 
 def cancel(db, f, iid):
-    return OrderItemService(db).cancel_item(iid, "Prueba", db.get(User, f.waiter))
+    return OrderItemService(db).cancel_item(iid, "Prueba", db.get(User, f.waiter),operation_id=uuid4())
 
 
 def cancel_order(db, f, oid):
     svc = OrderService(db)
-    return svc.cancel_order(svc.get_order(oid, f.rid), f.waiter, "Prueba")
+    return svc.cancel_order(svc.get_order(oid, f.rid), f.waiter, "Prueba", operation_id=uuid4())
 
 
 def queue(f, sid=None):
