@@ -122,15 +122,29 @@ async def lifespan(
         # Scheduler
         # -------------------------------------------------
 
-        logger.info("Iniciando scheduler...")
+        scheduler_enabled = (
+            os.getenv(
+                "SCHEDULER_ENABLED",
+                "true",
+            ).strip().lower()
+            in {"true", "1", "yes"}
+        )
 
-        register_jobs()
+        if scheduler_enabled:
 
-        scheduler.start()
+            logger.info("Iniciando scheduler...")
 
-        scheduler_started = True
+            register_jobs()
+            scheduler.start()
+            scheduler_started = True
 
-        logger.info("Scheduler iniciado")
+            logger.info("Scheduler iniciado")
+
+        else:
+
+            logger.info(
+                "Scheduler deshabilitado por configuración"
+            )
 
         # -------------------------------------------------
         # Print worker
