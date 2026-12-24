@@ -28,6 +28,11 @@ const adminActions: AdminAction[] = [
     to: "/admin/stations"
   },
   {
+    title: "Gestionar impresoras",
+    description: "Configurar impresoras y realizar pruebas de impresión.",
+    to: "/admin/printers"
+  },
+  {
     title: "Gestionar usuarios",
     description: "Gestionar accesos y roles del equipo.",
     to: "/admin/users"

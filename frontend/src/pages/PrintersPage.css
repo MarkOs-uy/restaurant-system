@@ -1,0 +1,88 @@
+/* =========================================================
+   MARCHA — ADMINISTRACIÓN DE IMPRESORAS
+   ========================================================= */
+
+.printer-form h3 {
+  font-size: 16px;
+  margin-bottom: 14px;
+}
+
+.printer-form h3:not(:first-of-type) {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-lg);
+  margin-top: var(--space-lg);
+}
+
+.printer-form__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: var(--space-md);
+  margin-bottom: var(--space-md);
+}
+
+.printer-form__grid > label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.printer-form__grid input[type="text"],
+.printer-form__grid input[type="number"],
+.printer-form__grid select {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+}
+
+.printer-form__grid > .printer-form__check {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+}
+
+.printer-form__meta {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.printer-form__validation {
+  color: var(--color-warning);
+  font-size: 14px;
+  margin-top: var(--space-md);
+}
+
+.printer-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-top: var(--space-lg);
+}
+
+/* Adaptación a tablets */
+
+@media (max-width: 760px) {
+  .printer-form__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Adaptación a teléfonos */
+
+@media (max-width: 520px) {
+  .printer-form__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .printer-form__actions {
+    flex-direction: column;
+  }
+
+  .printer-form__actions .btn {
+    width: 100%;
+  }
+}

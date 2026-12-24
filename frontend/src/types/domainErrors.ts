@@ -95,7 +95,21 @@ export const ErrorCode = {
 //SETTINGS
   BACKUP_DESTINATION_REQUIRED: "backup_destination_required",
   BACKUP_WEEKDAY_REQUIRED: "backup_weekday_required",
-  BACKUP_MONTHDAY_REQUIRED: "backup_monthday_required"
+  BACKUP_MONTHDAY_REQUIRED: "backup_monthday_required",
+
+// PRINTERS
+  PRINTER_NOT_FOUND: "printer_not_found",
+  PRINTER_NAME_ALREADY_EXISTS: "printer_name_already_exists",
+  PRINTER_INVALID_CONFIGURATION: "printer_invalid_configuration",
+  PRINTER_HAS_UNRESOLVED_JOBS: "printer_has_unresolved_jobs",
+  PRINTER_HAS_PROCESSING_JOBS: "printer_has_processing_jobs",
+  PRINTER_BUSY: "printer_busy",
+  PRINTER_LOCK_FAILED: "printer_lock_failed",
+  PRINTER_INACTIVE: "printer_inactive",
+  PRINTER_HOST_NOT_ALLOWED: "printer_host_not_allowed",
+  PRINTER_UNSUPPORTED_DRIVER: "printer_unsupported_driver",
+  PRINTER_CONNECTION_FAILED: "printer_connection_failed",
+  PRINTER_PRINT_FAILED: "printer_print_failed",
 
 } as const;
 

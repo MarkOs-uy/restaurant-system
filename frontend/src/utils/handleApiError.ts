@@ -301,7 +301,44 @@ function mapErrorToMessage(error: ApiError): string {
             "Debes indicar el día de la semana del backup",
 
         [ErrorCode.BACKUP_MONTHDAY_REQUIRED]:
-            "Debes indicar el día del mes del backup"
+            "Debes indicar el día del mes del backup",
+
+        // PRINTERS
+        [ErrorCode.PRINTER_NOT_FOUND]:
+            "La impresora no existe.",
+
+        [ErrorCode.PRINTER_NAME_ALREADY_EXISTS]:
+            "Ya existe una impresora con ese nombre.",
+
+        [ErrorCode.PRINTER_INVALID_CONFIGURATION]:
+            "La configuración de la impresora no es válida.",
+
+        [ErrorCode.PRINTER_HAS_UNRESOLVED_JOBS]:
+            "No se puede cambiar la configuración técnica: hay trabajos de impresión sin resolver.",
+
+        [ErrorCode.PRINTER_HAS_PROCESSING_JOBS]:
+            "La impresora está procesando un trabajo. No se puede cambiar su estado.",
+
+        [ErrorCode.PRINTER_BUSY]:
+            "La impresora está ocupada. Intente nuevamente más tarde.",
+
+        [ErrorCode.PRINTER_LOCK_FAILED]:
+            "No se pudo garantizar el acceso exclusivo a la impresora.",
+
+        [ErrorCode.PRINTER_INACTIVE]:
+            "La impresora está desactivada.",
+
+        [ErrorCode.PRINTER_HOST_NOT_ALLOWED]:
+            "La dirección de la impresora no está permitida por la configuración de red.",
+
+        [ErrorCode.PRINTER_UNSUPPORTED_DRIVER]:
+            "El controlador de impresión no está soportado.",
+
+        [ErrorCode.PRINTER_CONNECTION_FAILED]:
+            "No se pudo establecer conexión con la impresora.",
+
+        [ErrorCode.PRINTER_PRINT_FAILED]:
+            "No se pudo confirmar la entrega de los datos. Verifique físicamente la impresora antes de repetir.",
     }
 
     return (
