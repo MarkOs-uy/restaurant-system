@@ -30,6 +30,7 @@ import BackupsPage from "./pages/BackupsPage"
 import KitchenStations from "./pages/KitchenStations"
 import ManageTables from "./pages/ManageTables"
 import PrintersPage from "./pages/PrintersPage"
+import PrintJobsPage from "./pages/PrintJobsPage"
 
 import ProtectedRoute from "./components/ProtectedRoute"
 
@@ -250,6 +251,11 @@ function App() {
               </Link>
 
               {" | "}
+              <Link to="/admin/print-jobs">
+                  Monitor de impresión
+              </Link>
+
+              {" | "}
               <Link to="/admin/users">
                 Usuarios
               </Link>
@@ -447,6 +453,15 @@ function App() {
               <PrintersPage />
             </ProtectedRoute>
           }
+        />
+
+        <Route
+            path="/admin/print-jobs"
+            element={
+                <ProtectedRoute allowedRoles={[UserRole.ADMIN]}>
+                    <PrintJobsPage />
+                </ProtectedRoute>
+            }
         />
 
         <Route

@@ -33,6 +33,11 @@ const adminActions: AdminAction[] = [
     to: "/admin/printers"
   },
   {
+    title: "Monitor de impresión",
+    description: "Consultar trabajos, entregas y errores de impresión.",
+    to: "/admin/print-jobs"
+  },
+  {
     title: "Gestionar usuarios",
     description: "Gestionar accesos y roles del equipo.",
     to: "/admin/users"
