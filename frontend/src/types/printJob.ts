@@ -70,3 +70,50 @@ export interface PrintJobPage {
   jobs: PrintJobResponse[]
   hasNext: boolean
 }
+
+// -------------------------------------------------------
+// Instantánea histórica de un producto de la comanda.
+// -------------------------------------------------------
+
+export interface KitchenTicketItem {
+    order_item_id: number
+    product_name: string
+    quantity: number
+    notes: string | null
+    cancellation_reason: string | null
+}
+
+
+// -------------------------------------------------------
+// Instantánea histórica de la comanda.
+// -------------------------------------------------------
+
+export interface KitchenTicketData {
+    schema_version: 1
+
+    restaurant_id: number
+    restaurant_name: string
+
+    order_id: number
+    table_number: number
+
+    station_id: number
+    station_name: string
+
+    ticket_type: KitchenTicketType
+
+    sent_at: string
+    sent_by_id: number
+    sent_by_username: string
+
+    items: KitchenTicketItem[]
+}
+
+
+// -------------------------------------------------------
+// Detalle completo de un trabajo de impresión.
+// -------------------------------------------------------
+
+export interface PrintJobDetailResponse extends PrintJobResponse {
+    payload: KitchenTicketData
+}

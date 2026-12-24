@@ -8,6 +8,7 @@ import {
 import Page from "../components/Page"
 import Card from "../components/Card"
 import DataTable from "../components/DataTable"
+import PrintJobDetailPanel from "../components/PrintJobDetailPanel"
 
 import { apiFetch } from "../api"
 import { wsService } from "../services/wsService"
@@ -132,6 +133,12 @@ export default function PrintJobsPage() {
 
     const refreshCatalogs =
         useRef<(() => Promise<void>) | null>(null)
+
+    const [selectedJobId, setSelectedJobId] =
+        useState<number | null>(null)
+
+    const detailTrigger =
+        useRef<HTMLButtonElement | null>(null)
 
 
     // -------------------------------------------------------
@@ -401,7 +408,7 @@ export default function PrintJobsPage() {
             }
 
             setFilterError("")
-
+            closeDetail(false)
             setQuery({
                 filters,
                 page: 0,
@@ -419,11 +426,9 @@ export default function PrintJobsPage() {
 
 
     function clearFilters() {
-
         setDraft(EMPTY_FILTERS)
-
         setFilterError("")
-
+        closeDetail(false)
         setQuery({
             filters: {},
             page: 0,
@@ -440,13 +445,20 @@ export default function PrintJobsPage() {
 
 
     function changePage(direction: -1 | 1) {
-
+        closeDetail(false)
         setQuery(current => ({
             ...current,
             page: Math.max(0, current.page + direction),
         }))
     }
 
+    function closeDetail(restoreFocus = true) {
+        setSelectedJobId(null)
+        if (restoreFocus && detailTrigger.current?.isConnected) {
+            detailTrigger.current.focus()
+        }
+        detailTrigger.current = null
+    }
 
     // Nunca presentamos resultados de una consulta anterior
     // como si correspondieran a los filtros actuales.
@@ -610,6 +622,13 @@ export default function PrintJobsPage() {
 
                 </Card>
 
+                {selectedJobId !== null && (
+                    <PrintJobDetailPanel
+                        key={selectedJobId}
+                        jobId={selectedJobId}
+                        onClose={() => closeDetail()}
+                    />
+                )}
 
                 <Card>
 
@@ -659,6 +678,7 @@ export default function PrintJobsPage() {
                                     <th>Estado</th>
                                     <th>Intentos</th>
                                     <th>Información</th>
+                                    <th>Acciones</th>
                                 </tr>
                             </thead>
 
@@ -666,7 +686,7 @@ export default function PrintJobsPage() {
 
                                 {currentSnapshot && jobs.length === 0 && (
                                     <tr>
-                                        <td colSpan={9}>
+                                        <td colSpan={10}>
                                             No hay trabajos para esta consulta.
                                         </td>
                                     </tr>
@@ -741,6 +761,38 @@ export default function PrintJobsPage() {
 
                                                 </small>
                                             )}
+
+                                        </td>
+
+                                        <td>
+
+                                            <button
+                                                type="button"
+                                                className="btn btn-secondary"
+                                                aria-expanded={selectedJobId === job.id}
+                                                aria-controls={
+                                                    selectedJobId === job.id
+                                                        ? "print-job-detail"
+                                                        : undefined
+                                                }
+                                                onClick={event => {
+
+                                                    if (selectedJobId === job.id) {
+
+                                                        closeDetail()
+
+                                                        return
+                                                    }
+
+                                                    detailTrigger.current = event.currentTarget
+
+                                                    setSelectedJobId(job.id)
+                                                }}
+                                            >
+                                                {selectedJobId === job.id
+                                                    ? "Cerrar detalle"
+                                                    : "Ver detalle"}
+                                            </button>
 
                                         </td>
 

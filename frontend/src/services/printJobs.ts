@@ -3,7 +3,8 @@ import { apiFetch } from "../api"
 import type {
   PrintJobResponse,
   PrintJobFilters,
-  PrintJobPage
+  PrintJobPage,
+  PrintJobDetailResponse
 } from "../types/printJob"
 
 
@@ -75,4 +76,29 @@ export async function listPrintJobs(
     hasNext: rows.length > PRINT_JOB_PAGE_SIZE
   }
 
+}
+
+// -------------------------------------------------------
+// Obtener el detalle histórico de un trabajo de impresión.
+// -------------------------------------------------------
+
+export async function getPrintJobDetail(
+    jobId: number,
+    signal?: AbortSignal
+): Promise<PrintJobDetailResponse> {
+
+    if (
+        !Number.isSafeInteger(jobId) ||
+        jobId <= 0
+    ) {
+        throw new Error("Identificador de trabajo inválido.")
+    }
+
+    return apiFetch<PrintJobDetailResponse>(
+        `/print-jobs/${jobId}`,
+        {
+            suppressErrorToast: true,
+            ...(signal ? { signal } : {}),
+        }
+    )
 }

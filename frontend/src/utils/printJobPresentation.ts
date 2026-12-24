@@ -1,8 +1,9 @@
 import {
   PrintJobStatus,
-  KitchenTicketType
+  KitchenTicketType,
 } from "../types/printJob"
 
+import { PrintJobActionType } from "../types/printJobAction"
 
 export const PRINT_JOB_STATUS_LABELS: Record<
   PrintJobStatus,
@@ -66,4 +67,24 @@ export const KITCHEN_TICKET_TYPE_LABELS: Record<
   ADDITION: "Adición",
   CANCELLATION: "Contracomanda"
 
+}
+
+export const PRINT_JOB_ACTION_LABELS: Record<
+    PrintJobActionType,
+    string
+> = {
+
+    DISCARD: "Trabajo descartado",
+
+    RETRY_NOW: "Reintento inmediato solicitado",
+
+    UNBLOCK: "Trabajo desbloqueado",
+
+    RETRY_FAILED: "Nuevo ciclo de intentos autorizado",
+
+    CONFIRM_DELIVERY: "Entrega confirmada manualmente",
+
+    RETRY_UNCERTAIN: "Reenvío incierto autorizado",
+
+    REPRINT: "Reimpresión registrada",
 }
