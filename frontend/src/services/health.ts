@@ -4,12 +4,10 @@ import { API_URL } from "../api"
 // Comprueba si el backend está disponible y responde correctamente.
 // No requiere autenticación.
 // ---------------------------------------------------------------------------------------------
-export async function checkHealth(): Promise<boolean> {
+export async function checkHealth(signal?: AbortSignal): Promise<boolean> {
     try {
-        const response = await fetch(`${API_URL}/health`)
-        if (!response.ok) {
-            return false
-        }
+        const response = await fetch(`${API_URL}/health`,{signal, cache: "no-store",})
+        if (!response.ok) {return false}
         const data = await response.json()
         return data.status === "ok"
     } catch {

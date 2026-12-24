@@ -1,61 +1,99 @@
 import { checkHealth } from "./health"
-import { logout } from "./auth"
 
 // ---------------------------------------------------------------------------------------------
-// Monitoriza periódicamente la disponibilidad del backend.
-// Si se producen varios fallos consecutivos, se cierra la sesión local.
+// Monitoriza la disponibilidad del backend.
+//
+// Una pérdida de conectividad no invalida la sesión.
+// El monitor continúa funcionando hasta que se recupere el servidor.
 // ---------------------------------------------------------------------------------------------
 
 const HEALTH_CHECK_INTERVAL = 5000
+const HEALTH_CHECK_TIMEOUT = 4000
 const MAX_CONSECUTIVE_FAILURES = 3
 
 let interval: ReturnType<typeof setInterval> | null = null
 let consecutiveFailures = 0
 
-// ---------------------------------------------------------------------------------------------
-// Inicia el monitor de salud del backend.
-// Si ya está iniciado, no crea un segundo monitor.
-// ---------------------------------------------------------------------------------------------
+let inFlight: AbortController | null = null
+
+
 export function startHealthMonitor(): void {
 
-    if (interval) {
+    if (interval !== null) {
         return
     }
 
-    interval = setInterval(
-        async () => {
+    interval = setInterval(async () => {
 
-            const healthy = await checkHealth()
+        // Evita consultas simultáneas.
+
+        if (inFlight !== null) {
+            return
+        }
+
+        const controller = new AbortController()
+
+        inFlight = controller
+
+        const timeout = setTimeout(
+            () => controller.abort(),
+            HEALTH_CHECK_TIMEOUT
+        )
+
+        try {
+
+            const healthy = await checkHealth(
+                controller.signal
+            )
+
+            // Ignora resultados de un monitor detenido.
+
+            if (inFlight !== controller) {
+                return
+            }
 
             if (healthy) {
+
+                if (
+                    consecutiveFailures >=
+                    MAX_CONSECUTIVE_FAILURES
+                ) {
+                    console.info("Conexión con el servidor recuperada")
+                }
+
                 consecutiveFailures = 0
+
                 return
             }
 
             consecutiveFailures++
 
-            if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            if (
+                consecutiveFailures ===
+                MAX_CONSECUTIVE_FAILURES
+            ) {
                 console.warn("Servidor no disponible")
-                stopHealthMonitor()
-                logout()
             }
 
-        },
-        HEALTH_CHECK_INTERVAL
-    )
+        } finally {
+
+            clearTimeout(timeout)
+
+            if (inFlight === controller) {
+                inFlight = null
+            }
+        }
+
+    }, HEALTH_CHECK_INTERVAL)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Detiene el monitor de salud del backend.
-// ---------------------------------------------------------------------------------------------
+
 export function stopHealthMonitor(): void {
-
-    if (!interval) {
-        return
+    if (interval !== null) {
+        clearInterval(interval)
+        interval = null
     }
-
-    clearInterval(interval)
-
-    interval = null
+    inFlight?.abort()
+    inFlight = null
     consecutiveFailures = 0
 }
