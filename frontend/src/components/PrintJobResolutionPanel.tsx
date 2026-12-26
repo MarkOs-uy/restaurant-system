@@ -85,6 +85,62 @@ type Feedback = {
     message: string
 }
 
+const RESOLUTION_ACTIONS = [
+    PrintJobActionType.CONFIRM_DELIVERY,
+    PrintJobActionType.DISCARD,
+] as const
+
+type ResolutionAction = typeof RESOLUTION_ACTIONS[number]
+
+function isResolutionAction(
+    action: PrintJobActionType
+): action is ResolutionAction {
+
+    return RESOLUTION_ACTIONS.some(
+        candidate => candidate === action
+    )
+}
+
+const RESOLUTION_TEXT = {
+
+    CONFIRM_DELIVERY: {
+
+        title: "Confirmar entrega",
+
+        description:
+            "Utiliza esta acción únicamente si has verificado físicamente que la comanda fue impresa.",
+
+        notice:
+            "La confirmación no realiza una nueva impresión. Resuelve el trabajo y permite avanzar la cola.",
+
+        reasonLabel: "Motivo de la confirmación",
+
+        acknowledgement:
+            "He verificado físicamente la impresión de esta comanda.",
+
+        recoveryLabel: "Recuperar confirmación",
+    },
+
+    DISCARD: {
+
+        title: "Descartar trabajo",
+
+        description:
+            "Utiliza esta acción cuando hayas decidido que el trabajo de impresión no debe continuar.",
+
+        notice:
+            "El descarte no cancela el pedido ni sus productos. Tampoco revierte una impresión ya realizada. El trabajo permanece registrado en el historial y permite avanzar la cola.",
+
+        reasonLabel: "Motivo del descarte",
+
+        acknowledgement:
+            "Comprendo que este trabajo no volverá a procesarse automáticamente y que el pedido no será cancelado.",
+
+        recoveryLabel: "Recuperar descarte",
+    },
+
+} as const
+
 
 // -------------------------------------------------------
 // Consultar operaciones almacenadas localmente.
@@ -131,7 +187,10 @@ export default function PrintJobResolutionPanel({
     const [reason, setReason] =
         useState("")
 
-    const [verifiedDelivery, setVerifiedDelivery] =
+    const [actionChoice, setActionChoice] =
+        useState<ResolutionAction | null>(null)
+
+    const [acknowledged, setAcknowledged] =
         useState(false)
 
     const [sending, setSending] =
@@ -274,9 +333,11 @@ export default function PrintJobResolutionPanel({
 
     function refreshObservation() {
 
+        setActionChoice(null)
+
         setReason("")
 
-        setVerifiedDelivery(false)
+        setAcknowledged(false)
 
         setObservationView({ kind: "loading" })
 
@@ -361,44 +422,28 @@ export default function PrintJobResolutionPanel({
     // ---------------------------------------------------
     // Crear y confirmar una nueva entrega administrativa.
     // ---------------------------------------------------
-
-    function confirmDelivery(
+    function submitAction(
         event: SubmitEvent<HTMLFormElement>
     ) {
 
         event.preventDefault()
 
         if (
-
             operationLock.current ||
-
-            sending ||
-
-            pendingView.kind !== "ready" ||
-
-            pendingView.inFlight ||
-
-            pendingView.operations.length !== 0 ||
-
-            observationView.kind !== "ready" ||
-
-            !verifiedDelivery ||
-
-            !reason.trim() ||
-
-            Array.from(reason.trim()).length > 1000
-
+            busy ||
+            !canStartAction ||
+            selectedAction === null ||
+            observation === null ||
+            !acknowledged ||
+            !reasonValid
         ) {
             return
         }
 
-        const observation =
-            observationView.observation
-
         if (
             !isPrintJobActionAllowed(
                 observation.state.expected_status,
-                PrintJobActionType.CONFIRM_DELIVERY
+                selectedAction
             )
         ) {
             return
@@ -412,25 +457,22 @@ export default function PrintJobResolutionPanel({
 
         try {
 
-            // Primero persistimos la operación.
-
             const operation = beginPrintJobAction(
-
                 observation,
-
-                {
-                    actionType:
-                        PrintJobActionType.CONFIRM_DELIVERY,
-
-                    reason,
-                }
+                selectedAction === PrintJobActionType.CONFIRM_DELIVERY
+                    ? {
+                        actionType: PrintJobActionType.CONFIRM_DELIVERY,
+                        reason,
+                    }
+                    : {
+                        actionType: PrintJobActionType.DISCARD,
+                        reason,
+                    }
             )
 
             setReason("")
 
-            setVerifiedDelivery(false)
-
-            // Después ejecutamos la solicitud almacenada.
+            setAcknowledged(false)
 
             void executeStored(operation)
 
@@ -445,9 +487,7 @@ export default function PrintJobResolutionPanel({
             )
 
             setFeedback({
-
                 success: false,
-
                 message: getApiErrorMessage(error),
             })
         }
@@ -475,8 +515,7 @@ export default function PrintJobResolutionPanel({
 
             pendingView.inFlight ||
 
-            operation.actionType !==
-                PrintJobActionType.CONFIRM_DELIVERY
+            !isResolutionAction(operation.actionType)
 
         ) {
             return
@@ -493,9 +532,7 @@ export default function PrintJobResolutionPanel({
 
 
     const busy =
-
         sending ||
-
         (
             pendingView.kind === "ready" &&
             pendingView.inFlight
@@ -503,37 +540,45 @@ export default function PrintJobResolutionPanel({
 
 
     const observation =
-
         observationView.kind === "ready"
-
             ? observationView.observation
-
             : null
 
 
     const operations =
-
         pendingView.kind === "ready"
-
             ? pendingView.operations
-
             : []
 
 
-    const canConfirm =
-
-        observation !== null &&
-
-        pendingView.kind === "ready" &&
-
-        operations.length === 0 &&
-
-        isPrintJobActionAllowed(
-
-            observation.state.expected_status,
-
-            PrintJobActionType.CONFIRM_DELIVERY
+    const availableActions = observation
+        ? RESOLUTION_ACTIONS.filter(action =>
+            isPrintJobActionAllowed(
+                observation.state.expected_status,
+                action
+            )
         )
+        : []
+
+    const selectedAction =
+        actionChoice !== null &&
+        availableActions.includes(actionChoice)
+            ? actionChoice
+            : availableActions[0] ?? null
+
+    const actionText = selectedAction !== null
+        ? RESOLUTION_TEXT[selectedAction]
+        : null
+
+    const canStartAction =
+        observation !== null &&
+        pendingView.kind === "ready" &&
+        operations.length === 0 &&
+        selectedAction !== null
+
+    const reasonValid =
+        reason.trim().length > 0 &&
+        Array.from(reason.trim()).length <= 1000
 
     return (
 
@@ -671,8 +716,7 @@ export default function PrintJobResolutionPanel({
                                 UUID: {operation.request.operation_id}
                             </p>
 
-                            {operation.actionType ===
-                                PrintJobActionType.CONFIRM_DELIVERY ? (
+                            {isResolutionAction(operation.actionType) ? (
 
                                 <>
 
@@ -693,7 +737,7 @@ export default function PrintJobResolutionPanel({
                                             recoverOperation(operation)
                                         }
                                     >
-                                        Recuperar confirmación
+                                        {RESOLUTION_TEXT[operation.actionType].recoveryLabel}
                                     </button>
 
                                 </>
@@ -716,31 +760,68 @@ export default function PrintJobResolutionPanel({
             )}
 
 
-            {canConfirm && (
-
+            {canStartAction && actionText && selectedAction && (
                 <form
                     className="print-job-resolution__form"
-                    onSubmit={confirmDelivery}
+                    onSubmit={submitAction}
                 >
+                    {availableActions.length > 1 && (
+                        <label>
+                            Acción administrativa
+                            <select
+                                value={selectedAction}
+                                disabled={busy}
+                                onChange={event => {
+
+                                    const action = availableActions.find(
+                                        candidate =>
+                                            candidate === event.target.value
+                                    )
+
+                                    if (!action || action === selectedAction) {
+                                        return
+                                    }
+
+                                    setActionChoice(action)
+
+                                    setReason("")
+
+                                    setAcknowledged(false)
+                                }}
+                            >
+
+                                {availableActions.map(action => (
+
+                                    <option
+                                        key={action}
+                                        value={action}
+                                    >
+                                        {RESOLUTION_TEXT[action].title}
+                                    </option>
+
+                                ))}
+
+                            </select>
+
+                        </label>
+
+                    )}
 
                     <p>
-
-                        Utiliza esta acción únicamente si has
-                        verificado físicamente que la comanda
-                        fue impresa.
-
+                        {actionText.description}
                     </p>
 
-                    <p className="print-jobs__notice">
-
-                        La confirmación no realiza una nueva impresión.
-                        Resuelve el trabajo y permite avanzar la cola.
-
+                    <p className={
+                        selectedAction === PrintJobActionType.DISCARD
+                            ? "print-jobs__warning"
+                            : "print-jobs__notice"
+                    }>
+                        {actionText.notice}
                     </p>
 
                     <label>
 
-                        Motivo de la confirmación
+                        {actionText.reasonLabel}
 
                         <textarea
                             rows={3}
@@ -760,17 +841,14 @@ export default function PrintJobResolutionPanel({
                         <input
                             type="checkbox"
                             required
-                            checked={verifiedDelivery}
+                            checked={acknowledged}
                             disabled={busy}
                             onChange={event =>
-                                setVerifiedDelivery(
-                                    event.target.checked
-                                )
+                                setAcknowledged(event.target.checked)
                             }
                         />
 
-                        He verificado físicamente la impresión
-                        de esta comanda.
+                        {actionText.acknowledgement}
 
                     </label>
 
@@ -779,39 +857,33 @@ export default function PrintJobResolutionPanel({
                         className="btn btn-primary"
                         disabled={
                             busy ||
-                            !verifiedDelivery ||
-                            !reason.trim()
+                            !acknowledged ||
+                            !reasonValid
                         }
                     >
-                        Confirmar entrega
+                        {actionText.title}
                     </button>
 
                 </form>
 
             )}
 
-
-            {
-                observation &&
+            {observation &&
                 pendingView.kind === "ready" &&
                 operations.length === 0 &&
-                !canConfirm && (
-
+                !canStartAction && (
                     <p className="print-jobs__notice">
-                        La confirmación manual solo está disponible
-                        para trabajos con entrega incierta.
+                        No hay acciones administrativas disponibles
+                        en este panel para el estado observado.
                     </p>
 
                 )
             }
 
-
             {busy && (
-
                 <p role="status">
                     Operación administrativa en curso...
                 </p>
-
             )}
 
         </Card>
