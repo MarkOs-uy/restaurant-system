@@ -339,6 +339,38 @@ function mapErrorToMessage(error: ApiError): string {
 
         [ErrorCode.PRINTER_PRINT_FAILED]:
             "No se pudo confirmar la entrega de los datos. Verifique físicamente la impresora antes de repetir.",
+
+        // PRINT JOBS
+
+        [ErrorCode.PRINT_JOB_NOT_FOUND]:
+            "El trabajo de impresión no existe.",
+
+        [ErrorCode.PRINT_JOB_INVALID_PAYLOAD]:
+            "El contenido del trabajo de impresión es inválido.",
+
+        [ErrorCode.PRINT_JOB_INVALID_STATUS]:
+            "La acción no está permitida para el estado actual.",
+
+        [ErrorCode.PRINT_JOB_ATTEMPTS_EXHAUSTED]:
+            "No quedan intentos de impresión disponibles.",
+
+        [ErrorCode.PRINT_JOB_ACTION_IDEMPOTENCY_CONFLICT]:
+            "La identidad de la operación está en conflicto. Requiere revisión.",
+
+        [ErrorCode.PRINT_JOB_ACTION_STATE_CONFLICT]:
+            "El trabajo cambió desde la última consulta. Actualiza su estado.",
+
+        [ErrorCode.PRINT_JOB_DUPLICATE_RISK_NOT_ACKNOWLEDGED]:
+            "Debes aceptar expresamente el riesgo de impresión duplicada.",
+
+        [ErrorCode.PRINT_JOB_ATTEMPTS_LIMIT_EXCEEDED]:
+            "Se supera el máximo de intentos permitido para este trabajo.",
+
+        [ErrorCode.PRINT_JOB_ACTION_BUSY]:
+            "La operación de impresión está temporalmente ocupada.",
+
+        [ErrorCode.PRINT_JOB_ACTION_TIMEOUT]:
+            "Se excedió el tiempo de espera de la operación administrativa.",
     }
 
     return (
@@ -347,5 +379,14 @@ function mapErrorToMessage(error: ApiError): string {
             : undefined) ??
         error.message ??
         "Error inesperado"
+    )
+}
+
+export function getApiErrorMessage(
+    error: unknown
+): string {
+
+    return mapErrorToMessage(
+        extractApiError(error)
     )
 }

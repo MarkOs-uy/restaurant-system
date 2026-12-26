@@ -13,7 +13,7 @@ import {
     PrintJobActionType,
     type PrintJobActionResponse,
     type PrintJobActionPage,
-} from "../types/printJobAction"
+} from "../types/printJobAction.ts"
 
 import {
     PRINT_JOB_ACTION_LABELS,

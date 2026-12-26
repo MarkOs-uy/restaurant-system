@@ -8,6 +8,7 @@ import Card from "./Card"
 
 import { getPrintJobDetail } from "../services/printJobs"
 import PrintJobActionsPanel from "./PrintJobActionsPanel"
+import PrintJobResolutionPanel from "./PrintJobResolutionPanel"
 
 import type {
     PrintJobDetailResponse,
@@ -21,8 +22,8 @@ import {
 interface Props {
     jobId: number
     onClose: () => void
+    onActionSettled: () => void
 }
-
 
 type DetailState =
     | { kind: "loading" }
@@ -33,6 +34,7 @@ type DetailState =
 export default function PrintJobDetailPanel({
     jobId,
     onClose,
+    onActionSettled,
 }: Props) {
 
     const [state, setState] =
@@ -43,6 +45,13 @@ export default function PrintJobDetailPanel({
 
     const panelRef = useRef<HTMLElement>(null)
 
+    const [historyRevision, setHistoryRevision] =
+    useState(0)
+
+    function handleActionSettled() {
+        setHistoryRevision(current => current + 1)
+        onActionSettled()
+    }
 
     // -------------------------------------------------------
     // Llevar el foco al panel cuando se abre.
@@ -317,8 +326,14 @@ export default function PrintJobDetailPanel({
 
             </Card>
 
-            <PrintJobActionsPanel
+            <PrintJobResolutionPanel
                 key={jobId}
+                jobId={jobId}
+                onActionSettled={handleActionSettled}
+            />
+
+            <PrintJobActionsPanel
+                key={`${jobId}-${historyRevision}`}
                 jobId={jobId}
             />
 

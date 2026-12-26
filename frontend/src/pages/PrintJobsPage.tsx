@@ -627,6 +627,9 @@ export default function PrintJobsPage() {
                         key={selectedJobId}
                         jobId={selectedJobId}
                         onClose={() => closeDetail()}
+                        onActionSettled={() => {
+                            void refreshJobs.current?.()
+                        }}
                     />
                 )}
 

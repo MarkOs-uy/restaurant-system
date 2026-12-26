@@ -285,3 +285,62 @@
     border-radius: var(--radius-sm);
     font-size: 12px;
 }
+
+/* =========================================================
+   RESOLUCION ADMINISTRATIVA
+   ========================================================= */
+
+.print-job-resolution__state {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-sm);
+    margin: var(--space-md) 0;
+}
+
+.print-job-resolution__state small {
+    color: var(--color-text-secondary);
+}
+
+.print-job-resolution__form {
+    display: grid;
+    gap: var(--space-md);
+    margin-top: var(--space-md);
+}
+
+.print-job-resolution__form label {
+    display: grid;
+    gap: var(--space-xs);
+}
+
+.print-job-resolution__form textarea {
+    width: 100%;
+    resize: vertical;
+}
+
+.print-job-resolution__form
+.print-job-resolution__checkbox {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-sm);
+}
+
+.print-job-resolution__checkbox input {
+    flex-shrink: 0;
+    margin-top: 3px;
+}
+
+.print-job-resolution__form button {
+    justify-self: start;
+}
+
+.print-job-resolution__pending {
+    display: grid;
+    gap: var(--space-md);
+    margin-top: var(--space-lg);
+}
+
+.print-job-resolution__success {
+    color: var(--color-success);
+    margin: var(--space-md) 0;
+}

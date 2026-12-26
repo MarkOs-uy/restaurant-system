@@ -111,6 +111,18 @@ export const ErrorCode = {
   PRINTER_CONNECTION_FAILED: "printer_connection_failed",
   PRINTER_PRINT_FAILED: "printer_print_failed",
 
+  // PRINT JOBS
+  PRINT_JOB_NOT_FOUND: "print_job_not_found",
+  PRINT_JOB_INVALID_PAYLOAD: "print_job_invalid_payload",
+  PRINT_JOB_INVALID_STATUS: "print_job_invalid_status",
+  PRINT_JOB_ATTEMPTS_EXHAUSTED: "print_job_attempts_exhausted",
+  PRINT_JOB_ACTION_IDEMPOTENCY_CONFLICT: "print_job_action_idempotency_conflict",
+  PRINT_JOB_ACTION_STATE_CONFLICT: "print_job_action_state_conflict",
+  PRINT_JOB_DUPLICATE_RISK_NOT_ACKNOWLEDGED: "print_job_duplicate_risk_not_acknowledged",
+  PRINT_JOB_ATTEMPTS_LIMIT_EXCEEDED: "print_job_attempts_limit_exceeded",
+  PRINT_JOB_ACTION_BUSY: "print_job_action_busy",
+  PRINT_JOB_ACTION_TIMEOUT: "print_job_action_timeout",
+
 } as const;
 
 export type ErrorCode = typeof ErrorCode[keyof typeof ErrorCode];
