@@ -42,6 +42,8 @@ import {
 
     type PendingPrintJobAction,
 
+    type PrintJobActionIntent,
+
 } from "../services/printJobAdministration"
 
 
@@ -87,6 +89,7 @@ type Feedback = {
 
 const RESOLUTION_ACTIONS = [
     PrintJobActionType.CONFIRM_DELIVERY,
+    PrintJobActionType.RETRY_NOW,
     PrintJobActionType.DISCARD,
 ] as const
 
@@ -139,7 +142,56 @@ const RESOLUTION_TEXT = {
         recoveryLabel: "Recuperar descarte",
     },
 
+    RETRY_NOW: {
+
+        title: "Reintentar ahora",
+
+        description:
+            "Permite solicitar un nuevo intento sin esperar al momento programado.",
+
+        notice:
+            "La solicitud no imprime directamente. El worker procesará el trabajo cuando la cola lo permita. No se amplía el límite de intentos.",
+
+        reasonLabel: "Motivo del reintento",
+
+        acknowledgement:
+            "Autorizo adelantar el próximo intento de impresión.",
+
+        recoveryLabel: "Recuperar solicitud de reintento",
+    },
+
 } as const
+
+
+function buildResolutionIntent(
+    action: ResolutionAction,
+    reason: string
+): PrintJobActionIntent {
+
+    switch (action) {
+
+        case PrintJobActionType.CONFIRM_DELIVERY:
+
+            return {
+                actionType: action,
+                reason,
+            }
+
+        case PrintJobActionType.DISCARD:
+
+            return {
+                actionType: action,
+                reason,
+            }
+
+        case PrintJobActionType.RETRY_NOW:
+
+            return {
+                actionType: action,
+                reason,
+            }
+    }
+}
 
 
 // -------------------------------------------------------
@@ -459,15 +511,10 @@ export default function PrintJobResolutionPanel({
 
             const operation = beginPrintJobAction(
                 observation,
-                selectedAction === PrintJobActionType.CONFIRM_DELIVERY
-                    ? {
-                        actionType: PrintJobActionType.CONFIRM_DELIVERY,
-                        reason,
-                    }
-                    : {
-                        actionType: PrintJobActionType.DISCARD,
-                        reason,
-                    }
+                buildResolutionIntent(
+                    selectedAction,
+                    reason
+                )
             )
 
             setReason("")
