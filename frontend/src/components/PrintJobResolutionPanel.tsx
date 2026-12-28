@@ -91,6 +91,7 @@ const RESOLUTION_ACTIONS = [
     PrintJobActionType.CONFIRM_DELIVERY,
     PrintJobActionType.RETRY_NOW,
     PrintJobActionType.UNBLOCK,
+    PrintJobActionType.RETRY_FAILED,
     PrintJobActionType.DISCARD,
 ] as const
 
@@ -179,6 +180,24 @@ const RESOLUTION_TEXT = {
         recoveryLabel: "Recuperar desbloqueo",
     },
 
+    RETRY_FAILED: {
+
+        title: "Autorizar nuevo ciclo",
+
+        description:
+            "Permite devolver a la cola un trabajo fallido después de revisar la causa del fallo.",
+
+        notice:
+            "Se conservarán los intentos acumulados y se autorizará un nuevo ciclo de impresión. La solicitud no imprime directamente.",
+
+        reasonLabel: "Motivo de la autorización",
+
+        acknowledgement:
+            "Autorizo un nuevo ciclo con la cantidad de intentos indicada.",
+
+        recoveryLabel: "Recuperar autorización",
+    },
+
 } as const
 
 
@@ -212,6 +231,20 @@ function buildResolutionIntent(
             }
 
         case PrintJobActionType.UNBLOCK:
+
+            return {
+                actionType: action,
+                reason,
+                additionalAttempts,
+            }
+
+        case PrintJobActionType.RETRY_FAILED:
+
+            if (additionalAttempts === null) {
+                throw new Error(
+                    "Debe indicar los intentos del nuevo ciclo."
+                )
+            }
 
             return {
                 actionType: action,
@@ -674,14 +707,19 @@ export default function PrintJobResolutionPanel({
         parsedAdditionalAttempts >= 1 &&
         parsedAdditionalAttempts <= 20
 
+    const requiresAdditionalAttempts =
+        selectedAction === PrintJobActionType.RETRY_FAILED ||
+        (
+            selectedAction === PrintJobActionType.UNBLOCK &&
+            unblockMode === "new"
+        )
+
     const actionParametersValid =
-        selectedAction !== PrintJobActionType.UNBLOCK ||
-        unblockMode === "keep" ||
+        !requiresAdditionalAttempts ||
         additionalAttemptsValid
 
     const additionalAttempts =
-        selectedAction === PrintJobActionType.UNBLOCK &&
-        unblockMode === "new"
+        requiresAdditionalAttempts
             ? parsedAdditionalAttempts
             : null
 
@@ -767,22 +805,14 @@ export default function PrintJobResolutionPanel({
 
 
             {pendingView.kind === "error" && (
-
                 <p className="print-jobs__warning" role="alert">
-
                     No se pudo consultar el almacenamiento
                     de operaciones pendientes.
-
                     {" "}
-
                     {pendingView.message}
-
                     {" "}
-
                     Las nuevas acciones están bloqueadas.
-
                 </p>
-
             )}
 
 
@@ -976,40 +1006,6 @@ export default function PrintJobResolutionPanel({
 
                             </label>
 
-                            {unblockMode === "new" && (
-
-                                <label>
-
-                                    Intentos autorizados para el nuevo ciclo
-
-                                    <input
-                                        type="number"
-                                        min={1}
-                                        max={20}
-                                        step={1}
-                                        required
-                                        disabled={busy}
-                                        value={additionalAttemptsInput}
-                                        onChange={event => {
-
-                                            setAdditionalAttemptsInput(
-                                                event.target.value
-                                            )
-
-                                            setAcknowledged(false)
-                                        }}
-                                    />
-
-                                    {!additionalAttemptsValid && (
-                                        <small className="print-jobs__warning">
-                                            Ingresa un número entero entre 1 y 20.
-                                        </small>
-                                    )}
-
-                                </label>
-
-                            )}
-
                             <p className="print-jobs__notice">
 
                                 {unblockMode === "keep"
@@ -1020,6 +1016,32 @@ export default function PrintJobResolutionPanel({
 
                         </>
 
+                    )}
+
+                    {requiresAdditionalAttempts && (
+                        <label>
+                            Intentos autorizados para el nuevo ciclo
+                            <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                step={1}
+                                required
+                                disabled={busy}
+                                value={additionalAttemptsInput}
+                                onChange={event => {
+                                    setAdditionalAttemptsInput(
+                                        event.target.value
+                                    )
+                                    setAcknowledged(false)
+                                }}
+                            />
+                            {!additionalAttemptsValid && (
+                                <small className="print-jobs__warning">
+                                    Ingresa un número entero entre 1 y 20.
+                                </small>
+                            )}
+                        </label>
                     )}
 
                     <label>
