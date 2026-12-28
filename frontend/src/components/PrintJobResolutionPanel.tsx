@@ -90,6 +90,7 @@ type Feedback = {
 const RESOLUTION_ACTIONS = [
     PrintJobActionType.CONFIRM_DELIVERY,
     PrintJobActionType.RETRY_NOW,
+    PrintJobActionType.UNBLOCK,
     PrintJobActionType.DISCARD,
 ] as const
 
@@ -160,12 +161,31 @@ const RESOLUTION_TEXT = {
         recoveryLabel: "Recuperar solicitud de reintento",
     },
 
+    UNBLOCK: {
+
+        title: "Desbloquear trabajo",
+
+        description:
+            "Permite devolver a la cola un trabajo bloqueado después de solucionar la causa del bloqueo.",
+
+        notice:
+            "El desbloqueo no realiza una impresión inmediata. Puedes conservar los intentos restantes o autorizar un nuevo ciclo.",
+
+        reasonLabel: "Motivo del desbloqueo",
+
+        acknowledgement:
+            "Autorizo desbloquear el trabajo con el presupuesto de intentos seleccionado.",
+
+        recoveryLabel: "Recuperar desbloqueo",
+    },
+
 } as const
 
 
 function buildResolutionIntent(
     action: ResolutionAction,
-    reason: string
+    reason: string,
+    additionalAttempts: number | null
 ): PrintJobActionIntent {
 
     switch (action) {
@@ -189,6 +209,14 @@ function buildResolutionIntent(
             return {
                 actionType: action,
                 reason,
+            }
+
+        case PrintJobActionType.UNBLOCK:
+
+            return {
+                actionType: action,
+                reason,
+                additionalAttempts,
             }
     }
 }
@@ -255,6 +283,11 @@ export default function PrintJobResolutionPanel({
 
     const operationLock = useRef(false)
 
+    const [unblockMode, setUnblockMode] =
+        useState<"keep" | "new">("keep")
+
+    const [additionalAttemptsInput, setAdditionalAttemptsInput] =
+        useState("6")
 
     // ---------------------------------------------------
     // Control del ciclo de vida.
@@ -387,9 +420,7 @@ export default function PrintJobResolutionPanel({
 
         setActionChoice(null)
 
-        setReason("")
-
-        setAcknowledged(false)
+        resetActionForm()
 
         setObservationView({ kind: "loading" })
 
@@ -487,7 +518,8 @@ export default function PrintJobResolutionPanel({
             selectedAction === null ||
             observation === null ||
             !acknowledged ||
-            !reasonValid
+            !reasonValid ||
+            !actionParametersValid
         ) {
             return
         }
@@ -513,13 +545,12 @@ export default function PrintJobResolutionPanel({
                 observation,
                 buildResolutionIntent(
                     selectedAction,
-                    reason
+                    reason,
+                    additionalAttempts
                 )
             )
 
-            setReason("")
-
-            setAcknowledged(false)
+            resetActionForm()
 
             void executeStored(operation)
 
@@ -578,6 +609,13 @@ export default function PrintJobResolutionPanel({
     }
 
 
+    function resetActionForm() {
+        setReason("")
+        setAcknowledged(false)
+        setUnblockMode("keep")
+        setAdditionalAttemptsInput("6")
+    }
+
     const busy =
         sending ||
         (
@@ -626,6 +664,26 @@ export default function PrintJobResolutionPanel({
     const reasonValid =
         reason.trim().length > 0 &&
         Array.from(reason.trim()).length <= 1000
+
+    const parsedAdditionalAttempts =
+        Number(additionalAttemptsInput)
+
+    const additionalAttemptsValid =
+        /^\d+$/.test(additionalAttemptsInput) &&
+        Number.isSafeInteger(parsedAdditionalAttempts) &&
+        parsedAdditionalAttempts >= 1 &&
+        parsedAdditionalAttempts <= 20
+
+    const actionParametersValid =
+        selectedAction !== PrintJobActionType.UNBLOCK ||
+        unblockMode === "keep" ||
+        additionalAttemptsValid
+
+    const additionalAttempts =
+        selectedAction === PrintJobActionType.UNBLOCK &&
+        unblockMode === "new"
+            ? parsedAdditionalAttempts
+            : null
 
     return (
 
@@ -750,14 +808,29 @@ export default function PrintJobResolutionPanel({
                         >
 
                             <strong>
-                                {PRINT_JOB_ACTION_LABELS[
-                                    operation.actionType
-                                ]}
+                                Solicitud: {
+                                    isResolutionAction(operation.actionType)
+                                        ? RESOLUTION_TEXT[operation.actionType].title
+                                        : PRINT_JOB_ACTION_LABELS[operation.actionType]
+                                }
                             </strong>
 
                             <p className="print-job-actions__reason">
                                 Motivo: {operation.request.reason}
                             </p>
+
+                            {"additional_attempts" in operation.request && (
+
+                                <p className="print-job-actions__reason">
+
+                                    {operation.request.additional_attempts === null
+                                        ? "Presupuesto: conservar los intentos restantes."
+                                        : `Intentos autorizados para el nuevo ciclo: ${operation.request.additional_attempts}`}
+
+                                </p>
+
+                            )}
+
 
                             <p className="print-job-actions__reason">
                                 UUID: {operation.request.operation_id}
@@ -831,9 +904,7 @@ export default function PrintJobResolutionPanel({
 
                                     setActionChoice(action)
 
-                                    setReason("")
-
-                                    setAcknowledged(false)
+                                    resetActionForm()
                                 }}
                             >
 
@@ -865,6 +936,91 @@ export default function PrintJobResolutionPanel({
                     }>
                         {actionText.notice}
                     </p>
+
+                    {selectedAction === PrintJobActionType.UNBLOCK && (
+
+                        <>
+
+                            <label>
+
+                                Presupuesto de intentos
+
+                                <select
+                                    value={unblockMode}
+                                    disabled={busy}
+                                    onChange={event => {
+
+                                        const mode = event.target.value
+
+                                        if (mode !== "keep" && mode !== "new") {
+                                            return
+                                        }
+
+                                        setUnblockMode(mode)
+
+                                        setAdditionalAttemptsInput("6")
+
+                                        setAcknowledged(false)
+                                    }}
+                                >
+
+                                    <option value="keep">
+                                        Conservar los intentos restantes
+                                    </option>
+
+                                    <option value="new">
+                                        Autorizar un nuevo ciclo
+                                    </option>
+
+                                </select>
+
+                            </label>
+
+                            {unblockMode === "new" && (
+
+                                <label>
+
+                                    Intentos autorizados para el nuevo ciclo
+
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        max={20}
+                                        step={1}
+                                        required
+                                        disabled={busy}
+                                        value={additionalAttemptsInput}
+                                        onChange={event => {
+
+                                            setAdditionalAttemptsInput(
+                                                event.target.value
+                                            )
+
+                                            setAcknowledged(false)
+                                        }}
+                                    />
+
+                                    {!additionalAttemptsValid && (
+                                        <small className="print-jobs__warning">
+                                            Ingresa un número entero entre 1 y 20.
+                                        </small>
+                                    )}
+
+                                </label>
+
+                            )}
+
+                            <p className="print-jobs__notice">
+
+                                {unblockMode === "keep"
+                                    ? "El trabajo debe disponer de intentos restantes."
+                                    : "Los intentos acumulados se conservarán y se autorizará un nuevo presupuesto de reintentos."}
+
+                            </p>
+
+                        </>
+
+                    )}
 
                     <label>
 
@@ -905,7 +1061,8 @@ export default function PrintJobResolutionPanel({
                         disabled={
                             busy ||
                             !acknowledged ||
-                            !reasonValid
+                            !reasonValid ||
+                            !actionParametersValid
                         }
                     >
                         {actionText.title}
