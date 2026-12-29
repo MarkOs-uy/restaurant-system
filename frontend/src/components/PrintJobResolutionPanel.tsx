@@ -92,6 +92,7 @@ const RESOLUTION_ACTIONS = [
     PrintJobActionType.RETRY_NOW,
     PrintJobActionType.UNBLOCK,
     PrintJobActionType.RETRY_FAILED,
+    PrintJobActionType.RETRY_UNCERTAIN,
     PrintJobActionType.DISCARD,
 ] as const
 
@@ -198,13 +199,32 @@ const RESOLUTION_TEXT = {
         recoveryLabel: "Recuperar autorización",
     },
 
+    RETRY_UNCERTAIN: {
+
+        title: "Autorizar reenvío incierto",
+
+        description:
+            "No se puede determinar con certeza si la comanda original fue impresa.",
+
+        notice:
+            "Verifica físicamente la impresora antes de continuar. Autorizar un reenvío puede generar una comanda duplicada y provocar una doble preparación del pedido.",
+
+        reasonLabel: "Motivo de la autorización de reenvío",
+
+        acknowledgement:
+            "Reconozco el riesgo de impresión duplicada y autorizo expresamente el reenvío de esta comanda.",
+
+        recoveryLabel: "Recuperar autorización de reenvío",
+    },
+
 } as const
 
 
 function buildResolutionIntent(
     action: ResolutionAction,
     reason: string,
-    additionalAttempts: number | null
+    additionalAttempts: number | null,
+    acknowledged: boolean
 ): PrintJobActionIntent {
 
     switch (action) {
@@ -250,6 +270,27 @@ function buildResolutionIntent(
                 actionType: action,
                 reason,
                 additionalAttempts,
+            }
+
+        case PrintJobActionType.RETRY_UNCERTAIN:
+
+            if (additionalAttempts === null) {
+                throw new Error(
+                    "Debe indicar los intentos autorizados."
+                )
+            }
+
+            if (!acknowledged) {
+                throw new Error(
+                    "Debe reconocer el riesgo de impresión duplicada."
+                )
+            }
+
+            return {
+                actionType: action,
+                reason,
+                additionalAttempts,
+                duplicateRiskAcknowledged: true,
             }
     }
 }
@@ -579,7 +620,8 @@ export default function PrintJobResolutionPanel({
                 buildResolutionIntent(
                     selectedAction,
                     reason,
-                    additionalAttempts
+                    additionalAttempts,
+                    acknowledged
                 )
             )
 
@@ -709,6 +751,7 @@ export default function PrintJobResolutionPanel({
 
     const requiresAdditionalAttempts =
         selectedAction === PrintJobActionType.RETRY_FAILED ||
+        selectedAction === PrintJobActionType.RETRY_UNCERTAIN ||
         (
             selectedAction === PrintJobActionType.UNBLOCK &&
             unblockMode === "new"
@@ -861,6 +904,16 @@ export default function PrintJobResolutionPanel({
 
                             )}
 
+                            {"duplicate_risk_acknowledged" in operation.request &&
+                                operation.request.duplicate_risk_acknowledged === true && (
+
+                                    <p className="print-jobs__warning">
+                                        La solicitud original reconoce expresamente
+                                        el riesgo de impresión duplicada.
+                                    </p>
+
+                                )
+                            }
 
                             <p className="print-job-actions__reason">
                                 UUID: {operation.request.operation_id}
@@ -960,7 +1013,8 @@ export default function PrintJobResolutionPanel({
                     </p>
 
                     <p className={
-                        selectedAction === PrintJobActionType.DISCARD
+                        selectedAction === PrintJobActionType.DISCARD ||
+                        selectedAction === PrintJobActionType.RETRY_UNCERTAIN
                             ? "print-jobs__warning"
                             : "print-jobs__notice"
                     }>
