@@ -1,18 +1,105 @@
 import { API_URL } from "../api"
 
-// ---------------------------------------------------------------------------------------------
-// Comprueba si el backend está disponible y responde correctamente.
-// No requiere autenticación.
-// ---------------------------------------------------------------------------------------------
-export async function checkHealth(signal?: AbortSignal): Promise<boolean> {
-    try {
-        const response = await fetch(`${API_URL}/health`,{signal, cache: "no-store",})
-        if (!response.ok) {return false}
-        const data = await response.json()
-        return data.status === "ok"
-    } catch {
-        return false
+export type PrintWorkerStatus =
+    | "ok"
+    | "starting"
+    | "disabled"
+    | "degraded"
+    | "stalled"
+    | "error"
+    | "unknown"
+
+
+export interface HealthSnapshot {
+
+    healthy: boolean
+
+    printingStatus: PrintWorkerStatus
+}
+
+
+function parsePrintingStatus(
+    status: unknown
+): PrintWorkerStatus {
+
+    switch (status) {
+
+        case "ok":
+        case "starting":
+        case "disabled":
+        case "degraded":
+        case "stalled":
+        case "error":
+
+            return status
+
+        default:
+
+            return "unknown"
     }
+}
+
+
+// -------------------------------------------------------
+// Consultar disponibilidad y estado operativo del worker.
+// -------------------------------------------------------
+
+export async function getHealthSnapshot(
+    signal?: AbortSignal
+): Promise<HealthSnapshot> {
+
+    try {
+
+        const response = await fetch(
+            `${API_URL}/health`,
+            {
+                signal,
+                cache: "no-store",
+            }
+        )
+
+        if (!response.ok) {
+
+            return {
+                healthy: false,
+                printingStatus: "unknown",
+            }
+        }
+
+        const data = await response.json()
+
+        const healthy = data?.status === "ok"
+
+        return {
+
+            healthy,
+
+            printingStatus: healthy
+                ? parsePrintingStatus(data?.printing?.status)
+                : "unknown",
+        }
+
+    } catch {
+
+        return {
+            healthy: false,
+            printingStatus: "unknown",
+        }
+    }
+}
+
+
+// -------------------------------------------------------
+// Mantener compatibilidad con los consumidores existentes.
+// -------------------------------------------------------
+
+export async function checkHealth(
+    signal?: AbortSignal
+): Promise<boolean> {
+
+    const snapshot = await getHealthSnapshot(signal)
+
+    return snapshot.healthy
 }
 
 // ---------------------------------------------------------------------------------------------

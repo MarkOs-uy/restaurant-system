@@ -512,6 +512,68 @@ hr {
 
 
 /* =========================================================
+   MONITOR GLOBAL DE IMPRESIÓN
+   ========================================================= */
+
+.navbar a.print-monitor-link {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.print-monitor-link__count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    padding: 3px 7px;
+    border-radius: 999px;
+    background: rgba(239, 68, 68, 0.15);
+    border: 1px solid rgba(239, 68, 68, 0.4);
+    color: #f87171;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.print-monitor-link__count.is-stale {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.4);
+    color: #fbbf24;
+}
+
+.print-monitor-link__worker {
+    padding: 3px 8px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.print-monitor-link__worker.is-ok {
+    color: #34d399;
+}
+
+.print-monitor-link__worker.is-starting {
+    color: #60a5fa;
+}
+
+.print-monitor-link__worker.is-degraded,
+.print-monitor-link__worker.is-unknown {
+    color: #fbbf24;
+}
+
+.print-monitor-link__worker.is-stalled,
+.print-monitor-link__worker.is-error {
+    color: #f87171;
+}
+
+.print-monitor-link__worker.is-disabled {
+    color: var(--color-text-secondary);
+}
+
+
+/* =========================================================
    LOGIN
    ========================================================= */
 .login-page {
@@ -1572,7 +1634,7 @@ hr {
   font-size: 13px;
 }
 
-/* Sección agregar productos */ 
+/* Sección agregar productos */
 .product-picker {
   padding: 20px;
 

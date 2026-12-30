@@ -69,3 +69,17 @@ class PrintJobResponse(BaseSchema):
 class PrintJobDetailResponse(PrintJobResponse):
 
     payload: KitchenTicketData
+
+# -------------------------------------------------------
+# Resumen de trabajos que requieren atención administrativa
+# -------------------------------------------------------
+
+class PrintJobAttentionSummaryResponse(BaseSchema):
+
+    blocked: int
+
+    failed: int
+
+    uncertain: int
+
+    total: int

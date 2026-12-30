@@ -35,7 +35,8 @@ import PrintJobsPage from "./pages/PrintJobsPage"
 import ProtectedRoute from "./components/ProtectedRoute"
 
 import {
-  startHealthMonitor
+    startHealthMonitor,
+    stopHealthMonitor,
 } from "./services/healthMonitor"
 
 import {
@@ -49,6 +50,9 @@ import {
 
 import { UserRole } from "./types/userRole"
 
+import PrintJobsNavLink from "./components/PrintJobsNavLink"
+
+import type { AuthState } from "./types/auth"
 
 function getHomeRoute(
   role: UserRole | null
@@ -73,8 +77,13 @@ function getHomeRoute(
 
 
 function App() {
-  const [role, setRole] =
-    useState<UserRole | null>(null)
+  const [auth, setAuth] = useState<AuthState>({
+      token: null,
+      role: null,
+      restaurantId: null,
+  })
+
+  const role = auth.role
 
   const isWaiter =
     role === UserRole.ADMIN ||
@@ -93,7 +102,10 @@ function App() {
 
 
   useEffect(() => {
-    startHealthMonitor()
+      startHealthMonitor()
+      return () => {
+          stopHealthMonitor()
+      }
   }, [])
 
 
@@ -101,7 +113,7 @@ function App() {
     const loadAuth = () => {
       const auth = readAuth()
 
-      setRole(auth.role)
+      setAuth(auth)
 
       if (auth.token) {
         wsService.connect()
@@ -117,12 +129,28 @@ function App() {
       loadAuth
     )
 
+    const handleStorage = (event: StorageEvent) => {
+      if (
+          event.key === null ||
+          event.key === "token" ||
+          event.key === "role" ||
+          event.key === "restaurant_id"
+      ) {
+          loadAuth()
+      }
+    }
+
+    window.addEventListener("storage", handleStorage)
+
     return () => {
       window.removeEventListener(
         "authChanged",
         loadAuth
       )
-
+      window.removeEventListener(
+          "storage",
+          handleStorage
+      )
       wsService.disconnect()
     }
   }, [])
@@ -251,9 +279,15 @@ function App() {
               </Link>
 
               {" | "}
-              <Link to="/admin/print-jobs">
-                  Monitor de impresión
-              </Link>
+              {auth.token && auth.restaurantId !== null && (
+
+                  <PrintJobsNavLink
+                      key={`${auth.restaurantId}:${auth.token}`}
+                      token={auth.token}
+                      restaurantId={auth.restaurantId}
+                  />
+
+              )}
 
               {" | "}
               <Link to="/admin/users">

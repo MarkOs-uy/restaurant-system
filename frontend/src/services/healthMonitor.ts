@@ -1,4 +1,7 @@
-import { checkHealth } from "./health"
+import {
+    getHealthSnapshot,
+    type PrintWorkerStatus,
+} from "./health"
 
 // ---------------------------------------------------------------------------------------------
 // Monitoriza la disponibilidad del backend.
@@ -16,6 +19,49 @@ let consecutiveFailures = 0
 
 let inFlight: AbortController | null = null
 
+// -------------------------------------------------------
+// Estado observable del trabajador de impresión.
+// -------------------------------------------------------
+
+let printingStatus: PrintWorkerStatus = "unknown"
+
+const printingListeners = new Set<() => void>()
+
+
+export function getPrintWorkerStatus(): PrintWorkerStatus {
+
+    return printingStatus
+}
+
+
+export function subscribePrintWorkerStatus(
+    listener: () => void
+): () => void {
+
+    printingListeners.add(listener)
+
+    return () => {
+        printingListeners.delete(listener)
+    }
+}
+
+
+function publishPrintWorkerStatus(
+    nextStatus: PrintWorkerStatus
+): void {
+
+    if (printingStatus === nextStatus) {
+
+        return
+    }
+
+    printingStatus = nextStatus
+
+    for (const listener of printingListeners) {
+
+        listener()
+    }
+}
 
 export function startHealthMonitor(): void {
 
@@ -42,7 +88,7 @@ export function startHealthMonitor(): void {
 
         try {
 
-            const healthy = await checkHealth(
+            const snapshot = await getHealthSnapshot(
                 controller.signal
             )
 
@@ -51,6 +97,12 @@ export function startHealthMonitor(): void {
             if (inFlight !== controller) {
                 return
             }
+
+            publishPrintWorkerStatus(
+                snapshot.printingStatus
+            )
+
+            const healthy = snapshot.healthy
 
             if (healthy) {
 
@@ -96,4 +148,5 @@ export function stopHealthMonitor(): void {
     inFlight?.abort()
     inFlight = null
     consecutiveFailures = 0
+    publishPrintWorkerStatus("unknown")
 }

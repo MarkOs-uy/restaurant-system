@@ -516,7 +516,10 @@ async def health(request: Request):
 
         "backup": backup,
 
-        "printing": printing,
+        "printing": {
+            "enabled": printing["enabled"],
+            "status": printing["status"],
+        },
     }
 
     return JSONResponse(
@@ -648,7 +651,7 @@ async def domain_error_handler(
         status_code = ORDER_CANCELLATION_HTTP_STATUS.get(
             error_code, status_code
         )
-        
+
     return JSONResponse(
         status_code=status_code,
         content={

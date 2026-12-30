@@ -94,16 +94,19 @@ export async function apiFetch<T = unknown>(
             ? JSON.stringify(requestBody)
             : requestBody as BodyInit | undefined
 
+
+    const headers = new Headers(getAuthHeaders())
+
+    if (isJsonBody) {headers.set("Content-Type", "application/json")}
+    new Headers(fetchOptions.headers).forEach((value, name) => headers.set(name, value))
+
+    const requestAuthorization = headers.get("Authorization")
+
+
     const res = await fetch(`${API_URL}${url}`, {
         ...fetchOptions,
         body,
-        headers: {
-            ...getAuthHeaders(),
-            ...(isJsonBody
-                ? { "Content-Type": "application/json" }
-                : {}),
-            ...(fetchOptions.headers || {})
-        }
+        headers,
     })
 
     // -------------------------------------------------------------------------
@@ -124,7 +127,11 @@ export async function apiFetch<T = unknown>(
     // -------------------------------------------------------------------------
     if (
         res.status === 401 &&
-        url !== "/auth/login"
+        url !== "/auth/login" &&
+        !fetchOptions.signal?.aborted &&
+        requestAuthorization === (
+            getAuthHeaders().Authorization ?? null
+        )
     ) {
         logout()
     }

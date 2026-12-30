@@ -44,6 +44,7 @@ from app.schemas.kitchen_ticket import KitchenTicketData
 from app.schemas.print_job import (
     PrintJobResponse,
     PrintJobDetailResponse,
+    PrintJobAttentionSummaryResponse,
 )
 
 from app.schemas.print_job_action import (
@@ -282,6 +283,55 @@ def list_print_jobs(
 
             for job in jobs
         ]
+
+    return _execute_transaction(
+        service.db,
+        operation,
+    )
+
+# -------------------------------------------------------
+# Resumen de atención administrativa
+# -------------------------------------------------------
+
+@router.get(
+    "/attention-summary",
+
+    response_model=PrintJobAttentionSummaryResponse,
+
+    status_code=status.HTTP_200_OK,
+
+    summary="Consultar incidencias de impresión",
+
+    description=(
+        "Devuelve la cantidad de trabajos que requieren "
+        "atención administrativa en el restaurante autenticado."
+    ),
+)
+def get_print_job_attention_summary(
+
+    user: User = Depends(admin_only),
+
+    service: PrintJobService = Depends(
+        get_print_job_service
+    ),
+):
+
+    def operation():
+
+        counts = service.get_attention_summary(
+            restaurant_id=user.restaurant_id,
+        )
+
+        return PrintJobAttentionSummaryResponse(
+
+            blocked=counts[PrintJobStatus.BLOCKED],
+
+            failed=counts[PrintJobStatus.FAILED],
+
+            uncertain=counts[PrintJobStatus.UNCERTAIN],
+
+            total=sum(counts.values()),
+        )
 
     return _execute_transaction(
         service.db,

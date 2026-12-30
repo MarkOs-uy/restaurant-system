@@ -1,7 +1,7 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
 from sqlalchemy.dialects.postgresql import insert
@@ -10,6 +10,10 @@ from pydantic import ValidationError
 
 from app.domain.errors.base import DomainError
 from app.domain.errors.error_codes import ErrorCode
+
+from app.domain.printing.print_job_policy import (
+    ADMIN_ATTENTION_JOB_STATUSES,
+)
 
 from app.models.enums import PrintJobStatus
 
@@ -630,3 +634,38 @@ class PrintJobService:
             .scalars()
             .all()
         )
+
+        # -------------------------------------------------------
+    # Resumen de trabajos que requieren atención
+    # -------------------------------------------------------
+
+    def get_attention_summary(
+        self,
+        restaurant_id: int,
+    ) -> dict[PrintJobStatus, int]:
+
+        stmt = (
+            select(
+                PrintJob.status,
+                func.count(PrintJob.id),
+            )
+            .where(
+                PrintJob.restaurant_id == restaurant_id,
+
+                PrintJob.status.in_(
+                    ADMIN_ATTENTION_JOB_STATUSES
+                ),
+            )
+            .group_by(PrintJob.status)
+        )
+
+        counts = {
+            status: 0
+            for status in ADMIN_ATTENTION_JOB_STATUSES
+        }
+
+        for job_status, quantity in self.db.execute(stmt):
+
+            counts[job_status] = quantity
+
+        return counts
