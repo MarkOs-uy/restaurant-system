@@ -24,6 +24,11 @@ from app.services.print_worker import PrintWorker
 from app.db.session import engine
 from app.events.redis_listener import redis_event_listener
 
+from app.core.event_delivery import (
+    EVENT_DELIVERY_MODE,
+    EventDeliveryMode,
+)
+
 from app.scheduler.scheduler import scheduler
 from app.scheduler.backup_jobs import register_jobs
 
@@ -86,23 +91,36 @@ async def lifespan(
         # Event worker
         # -------------------------------------------------
 
-        worker = EventWorker()
+        worker = EventWorker(
+            delivery_mode=EVENT_DELIVERY_MODE,
+        )
 
         worker_task = asyncio.create_task(
             worker.run()
         )
 
-        logger.info("Event worker iniciado")
+        logger.info(
+            "Event worker iniciado: mode=%s",
+            EVENT_DELIVERY_MODE.value,
+        )
 
         # -------------------------------------------------
         # Redis listener
         # -------------------------------------------------
 
-        redis_task = asyncio.create_task(
-            redis_event_listener()
-        )
+        if EVENT_DELIVERY_MODE == EventDeliveryMode.REDIS:
 
-        logger.info("Redis listener iniciado")
+            redis_task = asyncio.create_task(
+                redis_event_listener()
+            )
+
+            logger.info("Redis listener iniciado")
+
+        else:
+
+            logger.info(
+                "Redis listener deshabilitado: modalidad local"
+            )
 
         # -------------------------------------------------
         # Event cleanup
@@ -431,6 +449,9 @@ def get_print_worker_health(app: FastAPI) -> dict:
 async def health(request: Request):
     database_ok = False
     redis_ok = False
+    redis_required = (
+        EVENT_DELIVERY_MODE == EventDeliveryMode.REDIS
+    )
 
     # -------------------------------------------------------------------------
     # PostgreSQL
@@ -447,12 +468,20 @@ async def health(request: Request):
     # -------------------------------------------------------------------------
     # Redis
     # -------------------------------------------------------------------------
-    try:
-        await redis_client.ping()
-        redis_ok = True
+    if redis_required:
 
-    except Exception:
-        redis_ok = False
+        try:
+
+            await asyncio.wait_for(
+                redis_client.ping(),
+                timeout=2.0,
+            )
+
+            redis_ok = True
+
+        except Exception:
+
+            redis_ok = False
 
     # -------------------------------------------------------------------------
     # Backups
@@ -471,7 +500,7 @@ async def health(request: Request):
     # Estado general del backend
     # -------------------------------------------------------------------------
 
-    healthy = database_ok and redis_ok
+    healthy = database_ok and (not redis_required or redis_ok)
 
     if not healthy:
 
@@ -508,9 +537,13 @@ async def health(request: Request):
             ),
         },
 
+        "event_delivery_mode": EVENT_DELIVERY_MODE.value,
+
         "redis": {
             "status": (
-                "ok" if redis_ok else "error"
+                "disabled"
+                if not redis_required
+                else "ok" if redis_ok else "error"
             ),
         },
 

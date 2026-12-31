@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.db.session import SessionLocal
 from app.websocket.manager import manager
 from app.core.redis import redis_client
+from app.core.event_delivery import EventDeliveryMode
 
 from app.models.user import UserRole
 from app.models.event_outbox import EventOutbox
@@ -46,9 +47,16 @@ class EventWorker:
     - marcar los eventos como procesados o fallidos.
     """
 
-# --------------------------------------------------------------------------------------
-# Inicia el ciclo principal del EventWorker.
-# --------------------------------------------------------------------------------------
+    def __init__(
+        self,
+        delivery_mode: EventDeliveryMode = EventDeliveryMode.REDIS,
+    ) -> None:
+
+        self.delivery_mode = delivery_mode
+
+    # --------------------------------------------------------------------------------------
+    # Inicia el ciclo principal del EventWorker.
+    # --------------------------------------------------------------------------------------
     async def run(self) -> None:
         logger.info("EventWorker started")
         while True:
@@ -58,53 +66,74 @@ class EventWorker:
                 logger.exception("EventWorker loop error")
             await asyncio.sleep(POLL_INTERVAL)
 
-# --------------------------------------------------------------------------------------
-# Procesa un lote de eventos pendientes.
-# --------------------------------------------------------------------------------------
+    # -------------------------------------------------------
+    # Procesar un lote de eventos.
+    # -------------------------------------------------------
     async def _process_batch(self) -> None:
+        for _ in range(BATCH_SIZE):
+            found, delay = await self._process_next()
+            if not found:
+                return
+            # Esperar exclusivamente fuera de la transacción.
+            if delay > 0:
+                await asyncio.sleep(delay)
+                return
+
+    # -------------------------------------------------------
+    # Procesar un evento dentro de su propia transacción.
+    # -------------------------------------------------------
+    async def _process_next(self) -> tuple[bool, float]:
         db: Session = SessionLocal()
         try:
             stmt = (
                 select(EventOutbox)
-                .where(EventOutbox.status == "pending")
+                .where(
+                    EventOutbox.status == "pending"
+                )
                 .order_by(EventOutbox.id)
-                .limit(BATCH_SIZE)
+                .limit(1)
                 .with_for_update(skip_locked=True)
             )
-            events = db.execute(stmt).scalars().all()
-            if not events:
-                return None
-            for event in events:
-                try:
-                    await self._deliver_event(event)
-                    event.status = "processed"
-                    event.processed_at = datetime.now(timezone.utc)
-                except Exception as e:
-                    event.retries += 1
-                    event.last_error = str(e)
-                    if event.retries >= MAX_RETRIES:
-                        event.status = "failed"
-                        logger.error(
-                            "Event failed permanently id=%s type=%s",
-                            event.id,
-                            event.event_type
-                        )
-                    else:
-                        delay = BASE_RETRY_DELAY ** event.retries
-                        logger.warning(
-                            "Event retry id=%s attempt=%s delay=%ss",
-                            event.id,
-                            event.retries,
-                            delay
-                        )
-                        await asyncio.sleep(delay)
-                db.commit()
+            event = db.execute(stmt).scalar_one_or_none()
+            if event is None:
+                return False, 0.0
+            delay = 0.0
+            try:
+                await self._deliver_event(event)
+                event.status = "processed"
+                event.processed_at = datetime.now(timezone.utc)
+                event.last_error = None
+            except Exception as exc:
+                event.retries += 1
+                event.last_error = str(exc)
+                if event.retries >= MAX_RETRIES:
+                    event.status = "failed"
+                    logger.error(
+                        "Event failed permanently id=%s type=%s",
+                        event.id,
+                        event.event_type,
+                    )
+                else:
+                    delay = float(
+                        BASE_RETRY_DELAY ** event.retries
+                    )
+                    logger.warning(
+                        "Event retry id=%s attempt=%s delay=%ss",
+                        event.id,
+                        event.retries,
+                        delay,
+                    )
+            db.commit()
+            return True, delay
+        except BaseException:
+            db.rollback()
+            raise
         finally:
             db.close()
 
-# --------------------------------------------------------------------------------------
-# Entrega un evento mediante WebSocket y lo replica en Redis.
-# --------------------------------------------------------------------------------------
+    # --------------------------------------------------------------------------------------
+    # Entrega un evento mediante WebSocket y lo replica en Redis.
+    # --------------------------------------------------------------------------------------
     async def _deliver_event(self, event: EventOutbox,) -> None:
         payload = event.payload or {}
         message = {
@@ -136,6 +165,14 @@ class EventWorker:
                     "payload": station_payload
                 }
             )
+
+        # -------------------------------------------------------
+        # En modalidad local, la entrega WebSocket es suficiente.
+        # -------------------------------------------------------
+
+        if self.delivery_mode == EventDeliveryMode.LOCAL:
+
+            return
 
         # ---- redis replication ----
 
