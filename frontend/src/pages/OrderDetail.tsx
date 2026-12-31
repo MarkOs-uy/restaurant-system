@@ -34,7 +34,7 @@ import type {
   RawOrderDetail
 } from "../types/order"
 
-import type { 
+import type {
   CategoryWithProducts,
   RawProduct,
   RawCategoryWithProducts
@@ -150,7 +150,7 @@ function orderStatusLabel(status: OrderStatus): string {
 
     case OrderStatus.CANCELLED:
       return "Cancelada"
-    
+
     default:
       return status
   }
@@ -496,7 +496,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
       showToast("No se pueden agregar productos a una orden cancelada")
       return
     }
-    
+
     if (!orderId) {
       if (!tableId) return
 
@@ -1122,7 +1122,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
    */
   const removeDiscount = async () => {await setOrderDiscount(0)}
 
-  
+
   return (
 
     <div className="order-detail-page">
@@ -1288,7 +1288,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
                     {orderItemStatusLabel(item.status)}
                   </strong>
                 </div>
-                
+
                 <div className="order-item__actions">
                   {item.status === OrderItemStatus.PENDING && (
                     <button
@@ -1327,7 +1327,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
               </div>
             ))}
           </div>
-  
+
           {/* Subtotales y Totales*/}
           <div className="order-totals">
             <div>
@@ -1494,7 +1494,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
               </div>
             </>
           )}
-        
+
           {/* FORMULARIO DE PAGO */}
           {order &&
             order.status !== OrderStatus.CLOSED && (
@@ -1548,17 +1548,6 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
           )}
         </section>
 
-        {/* CANCELAR ORDEN */}
-        {canCancelOrders && order && !orderLocked && (
-            <button
-              className="btn btn-danger"
-              onClick={openOrderCancellation}
-            >
-              Cancelar orden
-            </button>
-        )}
-
-
         {/* CERRAR ORDEN SOLO SI CUMPLE REGLAS */}
         {canClose && (
           <div className="order-close-ready">
@@ -1578,6 +1567,17 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
             </button>
           </div>
         )}
+
+        {/* CANCELAR ORDEN */}
+        {canCancelOrders && order && !orderLocked && (
+            <button
+              className="btn btn-danger"
+              onClick={openOrderCancellation}
+            >
+              Cancelar orden
+            </button>
+        )}
+
       </main>
 
       {/* AGREGAR PRODUCTOS */}
@@ -1703,7 +1703,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
           ))}
         </section>
       </aside>
-      
+
       {/* Modal para cancelación de items y de ordenes */}
       {cancellationTarget && (
         <div className="modal-backdrop">
@@ -1796,7 +1796,7 @@ function OrderDetailPage({ orderId, tableId }: OrderDetailPageProps) {
 
 
 
-  </div>      
+  </div>
   )
 
 }
