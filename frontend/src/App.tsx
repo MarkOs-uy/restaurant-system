@@ -420,7 +420,9 @@ function App() {
                 UserRole.WAITER
               ]}
             >
-              <WaiterPage />
+              <WaiterPage
+                  key={`${auth.restaurantId}:${auth.token}`}
+              />
             </ProtectedRoute>
           }
         />

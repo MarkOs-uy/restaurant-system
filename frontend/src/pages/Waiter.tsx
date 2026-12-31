@@ -1,9 +1,17 @@
-import { useEffect, useReducer } from "react"
+import { useEffect, useRef, useState } from "react"
+import { Link } from "react-router-dom"
+
 import { apiFetch } from "../api"
 import { OrderItemStatus } from "../types/orderItemStatus"
-import { wsService } from "../services/wsService"
 import { OrderStatus } from "../types/orderStatus"
 import { WSEvent } from "../types/webSocketEvents"
+import { wsService } from "../services/wsService"
+import { readAuth } from "../services/auth"
+
+import { createRefreshQueue } from "../utils/refreshQueue"
+import { getPendingCancellations } from "../services/orderCancellation"
+import { getApiErrorMessage } from "../utils/handleApiError"
+import { showToast } from "../utils/showToast"
 
 import type { WSEventParsed } from "../ws"
 import type { Order } from "../types/order"
@@ -40,98 +48,6 @@ const statusColor = (status: OrderItemStatus) => {
     }
 }
 
-/**
- * Determina si un valor recibido en tiempo de ejecución
- * es un objeto con propiedades accesibles.
- *
- * Se utiliza como primera validación de los payloads
- * recibidos por WebSocket antes de acceder a sus campos.
- */
-function isObject(
-  value: unknown
-): value is Record<string, unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null
-  )
-}
-
-/**
- * Verifica si un valor corresponde a uno de los estados
- * válidos de una orden.
- */
-function isOrderStatus(
-  value: unknown
-): value is OrderStatus {
-  return Object.values(OrderStatus).includes(
-    value as OrderStatus
-  )
-}
-
-/**
- * Verifica si un valor corresponde a uno de los estados
- * válidos de un item de una orden.
- */
-function isOrderItemStatus(
-  value: unknown
-): value is OrderItemStatus {
-  return Object.values(OrderItemStatus).includes(
-    value as OrderItemStatus
-  )
-}
-
-/**
- * Valida el payload recibido para ITEM_STATUS_CHANGED.
- *
- * Además de comprobar la existencia de las propiedades,
- * verifica que sus tipos sean compatibles con el modelo
- * utilizado por el frontend.
- */
-function isItemStatusChangedPayload(
-  value: unknown
-): value is {
-  order_id: number
-  item_id: number
-  status: OrderItemStatus
-} {
-  if (!isObject(value)) return false
-
-  return (
-    typeof value.order_id === "number" &&
-    typeof value.item_id === "number" &&
-    isOrderItemStatus(value.status)
-  )
-}
-
-/**
- * Valida el payload recibido para ORDER_STATUS_CHANGED.
- */
-function isOrderStatusChangedPayload(
-  value: unknown
-): value is {
-  order_id: number
-  status: OrderStatus
-} {
-  if (!isObject(value)) return false
-
-  return (
-    typeof value.order_id === "number" &&
-    isOrderStatus(value.status)
-  )
-}
-
-/**
- * Valida el payload recibido para ORDER_CLOSED.
- */
-function isOrderClosedPayload(
-  value: unknown
-): value is {
-  order_id: number
-} {
-  if (!isObject(value)) return false
-
-  return typeof value.order_id === "number"
-}
 
 /**
  * Asigna una etiqueta al item dependiendo de su status
@@ -198,426 +114,729 @@ const waitingColor = (minutes: number) => {
  * que ya está listo para ser entregado al cliente.
  */
 const hasReadyItems = (order: Order) =>
-  order.items.some(
-    item => item.status === OrderItemStatus.READY
-  )
+    order.items.some(
+        item => item.status === OrderItemStatus.READY
+    )
 
-/**
- * Indica si una orden todavía contiene items que
- * no fueron entregados.
- */
-const hasActiveItems = (order: Order) =>
-  order.items.some(
-    item => item.status !== OrderItemStatus.DELIVERED
-  )
 
-/* =========================
-ACCIONES DEL REDUCER
-========================= */
+const isDeliveredOrder = (order: Order) =>
 
-type OrdersAction =
-  | {
-  type: "SET_ORDERS"
-  orders: Order[]
-  }
-  | {
-  type: "ITEM_STATUS_CHANGED"
-  order_id: number
-  item_id: number
-  status: OrderItemStatus
-  }
-  | {
-  type: "ORDER_STATUS_CHANGED"
-  order_id: number
-  status: OrderStatus
-  }
-  | {
-  type: "ORDER_CLOSED"
-  order_id: number
-  }
+    order.items.some(
+        item => item.status === OrderItemStatus.DELIVERED
+    ) &&
 
-/**
- * Actualiza el estado local de las órdenes a partir
- * de acciones provenientes del fetch inicial o de
- * eventos WebSocket.
- *
- * El reducer no realiza llamadas HTTP ni efectos secundarios.
- * Su única responsabilidad es transformar el estado actual
- * en un nuevo estado.
- */
-function ordersReducer(
-  state: Order[],
-  action: OrdersAction
-): Order[] {
-  switch (action.type) {
+    order.items.every(
+        item =>
+            item.status === OrderItemStatus.DELIVERED ||
+            item.status === OrderItemStatus.CANCELLED
+    )
 
-    case "SET_ORDERS":
-      return action.orders
 
-    case "ITEM_STATUS_CHANGED":
-      return state.map(order => {
+type SyncStatus = "loading" | "ready" | "stale"
 
-        if (order.id !== action.order_id) {
-          return order
-        }
 
-        return {
-          ...order,
-          items: order.items.map(item =>
-            item.id === action.item_id
-              ? {
-                  ...item,
-                  status: action.status
-                }
-              : item
-          )
-        }
-      })
-
-    case "ORDER_STATUS_CHANGED":
-      return state.map(order =>
-        order.id === action.order_id
-          ? {
-              ...order,
-              status: action.status
-            }
-          : order
-      )
-
-    case "ORDER_CLOSED":
-      return state.filter(
-        order => order.id !== action.order_id
-      )
-
-    default:
-      return state
-  }
-}
-
-/* =========================
-   COMPONENT
-========================= */
 export default function Waiter() {
 
-  const [orders, dispatch] = useReducer(ordersReducer, [])
+    const [orders, setOrders] = useState<Order[]>([])
 
-  /**
-   * Obtiene las órdenes activas del restaurante y reemplaza
-   * el estado local con la información actualizada.
-   *
-   * Se utiliza tanto durante la carga inicial de la pantalla
-   * como en respuesta a eventos WebSocket que indican que
-   * la información de una orden pudo haber cambiado.
-   */
-  const fetchOrders = async () => {
-    const data = await apiFetch<Order[]>("/orders/active")
-    dispatch({
-      type: "SET_ORDERS",
-      orders: data
-    })
-  }
+    const [syncStatus, setSyncStatus] =
+        useState<SyncStatus>("loading")
 
-  /**
-   * Suscribe la pantalla a los eventos WebSocket relevantes
-   * para el estado de las órdenes del mozo.
-   *
-   * Algunos eventos pueden actualizar el estado local directamente,
-   * mientras que otros provocan una nueva consulta al backend para
-   * obtener la representación completa y actualizada de las órdenes.
-   */
-  useEffect(() => {
+    const [delivering, setDelivering] = useState(false)
 
-    fetchOrders()
+    const ordersRef = useRef<Order[]>([])
 
-    const handler = ({ type, data }: WSEventParsed) => {
+    const syncRef = useRef<SyncStatus>("loading")
 
-      console.log("WS EVENT:", type, data)
+    const deliveryLock = useRef(false)
 
-      switch (type) {
+    const sessionToken = useRef<string | null>(null)
 
-        case WSEvent.NEW_ITEM:
-        case WSEvent.ORDER_UPDATED:
-          fetchOrders()
-          break
+    const refreshRef =
+        useRef<(() => Promise<void>) | null>(null)
 
-        case WSEvent.ITEM_READY:
-          playSound()
-          fetchOrders()
-          break
 
-        case WSEvent.ITEM_STATUS_CHANGED:
-          if (!isItemStatusChangedPayload(data)) {
-            console.warn(
-              "Payload inválido para ITEM_STATUS_CHANGED",
-              data
+    // ---------------------------------------------------
+    // Sincronización de las órdenes.
+    // ---------------------------------------------------
+
+    useEffect(() => {
+
+        const auth = readAuth()
+
+        const token = auth.token
+
+        if (!token) return
+
+        sessionToken.current = token
+
+        let active = true
+
+        let revision = 0
+
+        let candidate: Order[] | null = null
+
+        let inFlight: AbortController | null = null
+
+        function isCurrent() {
+
+            return (
+                active &&
+                localStorage.getItem("token") === token
             )
-            return
-          }
-          //fetchOrders()
-          dispatch({
-            type: "ITEM_STATUS_CHANGED",
-            order_id: data.order_id,
-            item_id: data.item_id,
-            status: data.status
-          })
+        }
 
-          break
+        function publishSync(status: SyncStatus) {
 
-        case WSEvent.ORDER_STATUS_CHANGED:
-          if (!isOrderStatusChangedPayload(data)) {
-            console.warn(
-              "Payload inválido para ORDER_STATUS_CHANGED",
-              data
-            )
-            return
-          }
-          //fetchOrders()
-          dispatch({
-            type: "ORDER_STATUS_CHANGED",
-            order_id: data.order_id,
-            status: data.status
-          })
+            syncRef.current = status
 
-          break
+            setSyncStatus(status)
+        }
 
-        case WSEvent.ORDER_CLOSED:
-          if (!isOrderClosedPayload(data)) {
-            console.warn(
-              "Payload inválido para ORDER_CLOSED",
-              data
-            )
-            return
-          }
-          //fetchOrders()
-          dispatch({
-            type: "ORDER_CLOSED",
-            order_id: data.order_id
-          })
+        const queue = createRefreshQueue(
 
-          break
-      }
-    }
+            async () => {
 
-    wsService.subscribe(handler)
+                candidate = null
 
-    return () => {
-      wsService.unsubscribe(handler)
-    }
+                const controller = new AbortController()
 
-  }, [])
+                inFlight = controller
 
-  /**
-   * Marca un único item como entregado.
-   *
-   * Tras confirmar la actualización en el backend,
-   * refresca las órdenes para actualizar inmediatamente
-   * la pantalla local.
-   *
-   * El WebSocket mantiene sincronizados los demás clientes.
-   */
-  const markAsDelivered = async (itemId: number) => {
-    await apiFetch(`/order-items/${itemId}/status`, {
-      method: "PATCH",
-      body: {
-        status: OrderItemStatus.DELIVERED
-      }
-    })
-    await fetchOrders()
-  }
+                const timeout = setTimeout(
+                    () => controller.abort(),
+                    10000
+                )
 
-  /**
-   * Marca como entregados todos los items que actualmente
-   * se encuentran en estado READY dentro de una orden.
-   *
-   * Las actualizaciones se ejecutan en paralelo porque son
-   * operaciones independientes.
-   *
-   * Al finalizar, se refrescan las órdenes para actualizar
-   * inmediatamente la pantalla local.
-   */
-  const deliverAllReady = async (order: Order) => {
-    const readyItems = order.items.filter(
-      item => item.status === OrderItemStatus.READY
-    )
+                try {
 
-    if (readyItems.length === 0) return
+                    const data = await apiFetch<Order[]>(
+                        "/orders/active",
+                        {
+                            signal: controller.signal,
+                            cache: "no-store",
+                            suppressErrorToast: true,
+                            headers: {
+                                Authorization: `Bearer ${token}`,
+                            },
+                        }
+                    )
 
-    await Promise.all(
-      readyItems.map(item =>
-        apiFetch(`/order-items/${item.id}/status`, {
-          method: "PATCH",
-          body: {
-            status: OrderItemStatus.DELIVERED
-          }
-        })
-      )
-    )
-    await fetchOrders()
-  }
+                    if (
+                        !Array.isArray(data) ||
+                        controller.signal.aborted
+                    ) {
 
-  /* =========================
-     FILTROS
-  ========================= */
-  const visibleOrders = orders
-    .map(order => ({
-      ...order,
-      items: order.items.filter(i => i.status !== OrderItemStatus.DELIVERED)
-    }))
-    .filter(hasActiveItems)
+                        throw new Error(
+                            "Respuesta de órdenes inválida"
+                        )
+                    }
 
-  const ordersSorted = [...visibleOrders].sort((a, b) => {
-    const readyDiff =
-      Number(hasReadyItems(b)) - Number(hasReadyItems(a))
-    if (readyDiff !== 0) return readyDiff
-    return (
-      new Date(a.created_at).getTime() -
-      new Date(b.created_at).getTime()
-    )
-  })
+                    if (isCurrent()) {
 
-  const readyOrders = ordersSorted.filter(hasReadyItems)
+                        candidate = data
+                    }
 
-  const cookingOrders = ordersSorted.filter(
-    order => !hasReadyItems(order)
-  )
+                } finally {
 
-  /* =========================
-     RENDER
-  ========================= */
+                    clearTimeout(timeout)
 
-  const renderOrders = (ordersList: Order[]) =>
-    ordersList.map(order => {const minutes = orderWaitingMinutes(order.created_at)
-      const ready = hasReadyItems(order)
-      return (
-        <article
-          key={order.id}
-          className={
-            ready
-              ? "waiter-order waiter-order--ready"
-              : "waiter-order"
-          }
-        >
-          <header className="waiter-order__header">
+                    if (inFlight === controller) {
 
-            <div>
-              <h3>
-                Mesa {order.table_number}
-                {ready && (
-                  <span
-                    className="waiter-order__bell"
-                    aria-label="Hay platos listos"
-                  >
-                    🔔
-                  </span>
-                )}
-              </h3>
-
-              <span
-                className="waiter-order__time"
-                style={{
-                  color:
-                    waitingColor(minutes)
-                }}
-              >
-                ⏱ {minutes} min
-              </span>
-            </div>
-
-            {ready && (
-              <button
-                type="button"
-                className="btn btn-success"
-                onClick={() =>
-                  deliverAllReady(order)
+                        inFlight = null
+                    }
                 }
-              >
-                Entregar todo
-              </button>
+            },
+
+            error => {
+
+                console.warn(
+                    "No se pudieron actualizar las órdenes",
+                    error
+                )
+            }
+        )
+
+
+        async function refresh() {
+
+            if (!isCurrent()) return
+
+            const currentRevision = ++revision
+
+            publishSync("loading")
+
+            await queue.request()
+
+            if (
+                !isCurrent() ||
+                currentRevision !== revision
+            ) return
+
+            if (candidate === null) {
+
+                publishSync("stale")
+
+                return
+            }
+
+            ordersRef.current = candidate
+
+            setOrders(candidate)
+
+            publishSync("ready")
+        }
+
+
+        refreshRef.current = refresh
+
+        const handler = ({ type }: WSEventParsed) => {
+
+            switch (type) {
+
+                case WSEvent.ITEM_READY:
+
+                    playSound()
+
+                    void refresh()
+
+                    break
+
+                case WSEvent.NEW_ITEM:
+                case WSEvent.ORDER_UPDATED:
+                case WSEvent.ITEM_STATUS_CHANGED:
+                case WSEvent.ORDER_STATUS_CHANGED:
+                case WSEvent.ORDER_CLOSED:
+
+                    void refresh()
+
+                    break
+            }
+        }
+
+        const handleOnline = () => {
+
+            void refresh()
+        }
+
+        const handleVisibility = () => {
+
+            if (document.visibilityState === "visible") {
+
+                void refresh()
+            }
+        }
+
+        // Respaldo ante eventos WebSocket perdidos.
+        const interval = setInterval(
+            handleVisibility,
+            15000
+        )
+
+        wsService.subscribe(handler)
+
+        window.addEventListener("online", handleOnline)
+
+        document.addEventListener(
+            "visibilitychange",
+            handleVisibility
+        )
+
+        void refresh()
+
+        return () => {
+
+            active = false
+
+            sessionToken.current = null
+
+            refreshRef.current = null
+
+            queue.dispose()
+
+            inFlight?.abort()
+
+            clearInterval(interval)
+
+            wsService.unsubscribe(handler)
+
+            window.removeEventListener(
+                "online",
+                handleOnline
+            )
+
+            document.removeEventListener(
+                "visibilitychange",
+                handleVisibility
+            )
+        }
+
+    }, [])
+
+
+    // ---------------------------------------------------
+    // Verificar cancelaciones pendientes antes de entregar.
+    // ---------------------------------------------------
+
+    function cancellationPreventsDelivery(
+        orderId: number
+    ): boolean {
+
+        try {
+
+            const pending =
+                getPendingCancellations(orderId)
+
+            if (pending.length > 0) {
+
+                showToast(
+                    "Verifica primero la cancelación pendiente desde la orden."
+                )
+
+                return true
+            }
+
+            return false
+
+        } catch {
+
+            showToast(
+                "No se puede verificar el registro de cancelaciones."
+            )
+
+            return true
+        }
+    }
+
+
+    // ---------------------------------------------------
+    // Entrega individual o múltiple.
+    // ---------------------------------------------------
+
+    async function deliverItems(
+        orderId: number,
+        itemId: number | null
+    ) {
+
+        const token = sessionToken.current
+
+        const sameSession = () => (
+
+            token !== null &&
+
+            sessionToken.current === token &&
+
+            localStorage.getItem("token") === token
+        )
+
+        if (
+            !token ||
+            !sameSession() ||
+            deliveryLock.current ||
+            syncRef.current !== "ready"
+        ) return
+
+        const order = ordersRef.current.find(
+            current => current.id === orderId
+        )
+
+        if (
+            !order ||
+            order.status === OrderStatus.CLOSED ||
+            order.status === OrderStatus.CANCELLED
+        ) return
+
+        const items = order.items.filter(item =>
+
+            item.can_mark_delivered === true &&
+
+            (
+                itemId === null
+
+                    ? item.status === OrderItemStatus.READY
+
+                    : item.id === itemId
+            )
+        )
+
+        if (items.length === 0) return
+
+        deliveryLock.current = true
+
+        setDelivering(true)
+
+        try {
+
+            for (const item of items) {
+
+                if (!sameSession()) break
+
+                if (cancellationPreventsDelivery(orderId)) {
+
+                    break
+                }
+
+                await apiFetch(
+                    `/order-items/${item.id}/status`,
+                    {
+                        method: "PATCH",
+
+                        body: {
+                            status: OrderItemStatus.DELIVERED,
+                        },
+
+                        suppressErrorToast: true,
+
+                        headers: {
+                            Authorization: `Bearer ${token}`,
+                        },
+                    }
+                )
+            }
+
+        } catch (error) {
+
+            if (sameSession()) {
+
+                showToast(
+                    getApiErrorMessage(error) +
+                    " Comprueba los estados actualizados."
+                )
+            }
+
+        } finally {
+
+            try {
+
+                if (sameSession()) {
+
+                    await refreshRef.current?.()
+                }
+
+            } finally {
+
+                deliveryLock.current = false
+
+                if (sameSession()) {
+
+                    setDelivering(false)
+                }
+            }
+        }
+    }
+
+
+    // ---------------------------------------------------
+    // Clasificación visual de las órdenes.
+    // ---------------------------------------------------
+
+    const sortedOrders = [...orders]
+
+        .filter(order =>
+
+            order.status !== OrderStatus.CLOSED &&
+            order.status !== OrderStatus.CANCELLED
+        )
+
+        .sort((a, b) =>
+
+            new Date(a.created_at).getTime() -
+            new Date(b.created_at).getTime()
+        )
+
+    const deliveredOrders = sortedOrders.filter(
+        isDeliveredOrder
+    )
+
+    const operatingOrders = sortedOrders.filter(
+        order => !isDeliveredOrder(order)
+    )
+
+    const readyOrders = operatingOrders.filter(
+        hasReadyItems
+    )
+
+    const cookingOrders = operatingOrders.filter(
+        order => !hasReadyItems(order)
+    )
+
+    const deliveryDisabled =
+        delivering || syncStatus !== "ready"
+
+
+    // ---------------------------------------------------
+    // Representación de una orden.
+    // ---------------------------------------------------
+
+    const renderOrders = (ordersList: Order[]) =>
+
+        ordersList.map(order => {
+
+            const completed = isDeliveredOrder(order)
+
+            const ready = hasReadyItems(order)
+
+            const minutes =
+                orderWaitingMinutes(order.created_at)
+
+            const canDeliverReady = order.items.some(
+
+                item =>
+                    item.status === OrderItemStatus.READY &&
+                    item.can_mark_delivered === true
+            )
+
+            const deliveredUnits = order.items
+
+                .filter(
+                    item =>
+                        item.status === OrderItemStatus.DELIVERED
+                )
+
+                .reduce(
+                    (total, item) => total + item.quantity,
+                    0
+                )
+
+            const visibleItems = order.items.filter(
+
+                item => item.status !== OrderItemStatus.DELIVERED
+            )
+
+            return (
+
+                <article
+                    key={order.id}
+                    className={
+                        completed
+                            ? "waiter-order waiter-order--delivered"
+                            : ready
+                                ? "waiter-order waiter-order--ready"
+                                : "waiter-order"
+                    }
+                >
+
+                    <header className="waiter-order__header">
+
+                        <div>
+
+                            <h3>
+                                Mesa {order.table_number}
+
+                                {ready && (
+
+                                    <span
+                                        className="waiter-order__bell"
+                                        aria-label="Hay platos listos"
+                                    >
+                                        🔔
+                                    </span>
+
+                                )}
+                            </h3>
+
+                            {!completed && (
+
+                              <span
+                                  className="waiter-order__time"
+                                  style={{ color: waitingColor(minutes) }}
+                              >
+                                  ⏱ {minutes} min
+                              </span>
+
+                          )}
+
+                          <span className="waiter-order__delivered">
+                              {deliveredUnits} {
+                                  deliveredUnits === 1
+                                      ? "unidad entregada"
+                                      : "unidades entregadas"
+                              }
+                          </span>
+
+                        </div>
+
+                        <div className="waiter-order__actions">
+
+                            <Link
+                                to={`/orders/${order.id}`}
+                                className="btn btn-secondary"
+                            >
+                                Ver orden
+                            </Link>
+
+                            {canDeliverReady && (
+
+                                <button
+                                    type="button"
+                                    className="btn btn-success"
+                                    disabled={deliveryDisabled}
+                                    onClick={() =>
+                                        void deliverItems(order.id, null)
+                                    }
+                                >
+                                    Entregar listos
+                                </button>
+
+                            )}
+
+                        </div>
+
+                    </header>
+
+                    {!completed && (
+
+                        <div className="waiter-order__items">
+
+                            {visibleItems.map(item => (
+
+                                <div
+                                    key={item.id}
+                                    className="waiter-order-item"
+                                >
+
+                                    <div className="waiter-order-item__name">
+
+                                        <span>{item.product_name}</span>
+
+                                        <strong>× {item.quantity}</strong>
+
+                                    </div>
+
+                                    <span
+                                        className="waiter-order-item__status"
+                                        style={{
+                                            backgroundColor:
+                                                statusColor(item.status),
+                                        }}
+                                    >
+                                        {orderItemStatusLabel(item.status)}
+                                    </span>
+
+                                    {item.can_mark_delivered === true && (
+
+                                        <button
+                                            type="button"
+                                            className="btn btn-success"
+                                            disabled={deliveryDisabled}
+                                            onClick={() =>
+                                                void deliverItems(
+                                                    order.id,
+                                                    item.id
+                                                )
+                                            }
+                                        >
+                                            {item.status === OrderItemStatus.READY
+                                                ? "Entregar"
+                                                : "Confirmar entrega"}
+                                        </button>
+
+                                    )}
+
+                                </div>
+
+                            ))}
+
+                        </div>
+
+                    )}
+
+                </article>
+            )
+        })
+
+
+    return (
+
+        <div className="waiter-page">
+
+            <header className="waiter-page__header">
+
+                <h1>Pantalla de Mozo</h1>
+
+                <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={
+                        syncStatus === "loading" || delivering
+                    }
+                    onClick={() => void refreshRef.current?.()}
+                >
+                    Actualizar
+                </button>
+
+            </header>
+
+            {syncStatus === "stale" && (
+
+                <p className="waiter-warning" role="alert">
+                    No se pudo actualizar la información.
+                    Las entregas están bloqueadas hasta recuperar
+                    el estado de las órdenes.
+                </p>
+
             )}
 
-          </header>
+            {syncStatus === "loading" && orders.length === 0 && (
 
-          <div className="waiter-order__items">
-            {order.items.map(item => (
-              <div
-                key={item.id}
-                className="waiter-order-item"
-              >
-                <div className="waiter-order-item__name">
-                  <span>
-                    {item.product_name}
-                  </span>
+                <p role="status">Consultando órdenes...</p>
 
-                  <strong>
-                    × {item.quantity}
-                  </strong>
+            )}
+
+            {sortedOrders.length === 0 && syncStatus === "ready" && (
+
+                <div className="waiter-empty">
+                    <strong>No hay órdenes activas</strong>
+                    <span>Las nuevas órdenes aparecerán aquí.</span>
                 </div>
 
-                <span
-                  className="waiter-order-item__status"
-                  style={{
-                    backgroundColor:
-                      statusColor(item.status)
-                  }}
-                >
-                  {orderItemStatusLabel(
-                    item.status
-                  )}
-                </span>
+            )}
 
-                {item.status ===
-                  OrderItemStatus.READY && (
-                  <button
-                    type="button"
-                    className="btn btn-success"
-                    onClick={() =>
-                      markAsDelivered(
-                        item.id
-                      )
-                    }
-                  >
-                    Entregar
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </article>
-      )
-    })
+            {readyOrders.length > 0 && (
 
-  return (
-    <div className="waiter-page">
-      <h1>Pantalla de Mozo</h1>
-      {orders.length === 0 && (
-        <div className="waiter-empty">
-          <strong>No hay órdenes activas</strong>
-          <span>
-            Las nuevas órdenes aparecerán aquí.
-          </span>
+                <section className="waiter-section waiter-section--ready">
+
+                    <div className="waiter-section__header">
+                        <h2>🔔 Listos para entregar</h2>
+                        <span>{readyOrders.length}</span>
+                    </div>
+
+                    {renderOrders(readyOrders)}
+
+                </section>
+
+            )}
+
+            {cookingOrders.length > 0 && (
+
+                <section className="waiter-section">
+
+                    <div className="waiter-section__header">
+                        <h2>⏳ En curso</h2>
+                        <span>{cookingOrders.length}</span>
+                    </div>
+
+                    {renderOrders(cookingOrders)}
+
+                </section>
+
+            )}
+
+            {deliveredOrders.length > 0 && (
+
+                <section className="waiter-section waiter-section--delivered">
+
+                    <div className="waiter-section__header">
+                        <h2>Entregadas — pendientes de cierre</h2>
+                        <span>{deliveredOrders.length}</span>
+                    </div>
+
+                    {renderOrders(deliveredOrders)}
+
+                </section>
+
+            )}
+
         </div>
-      )}
-      {readyOrders.length > 0 && (
-        <section className="waiter-section waiter-section--ready">
-          <div className="waiter-section__header">
-            <h2>🔔 Listos para entregar</h2>
-            <span>{readyOrders.length}</span>
-          </div>
-
-          {renderOrders(readyOrders)}
-        </section>
-      )}
-      {cookingOrders.length > 0 && (
-        <section className="waiter-section">
-          <div className="waiter-section__header">
-            <h2>⏳ En preparación</h2>
-            <span>{cookingOrders.length}</span>
-          </div>
-
-          {renderOrders(cookingOrders)}
-        </section>
-      )}
-    </div>
-  )
-
+    )
 }

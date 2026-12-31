@@ -3782,6 +3782,67 @@ hr {
   white-space: nowrap;
 }
 
+.waiter-order__header {
+    flex-wrap: wrap;
+}
+
+.waiter-order__actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.waiter-order__actions a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+}
+
+.waiter-page__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 28px;
+}
+
+.waiter-page__header h1 {
+    margin: 0;
+}
+
+.waiter-order--delivered {
+    border-color: rgba(16, 185, 129, 0.25);
+}
+
+.waiter-order--delivered .waiter-order__header {
+    margin-bottom: 0;
+}
+
+.waiter-order__delivered {
+    display: block;
+    margin-top: 5px;
+    color: #34d399;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.waiter-section--delivered .waiter-section__header h2 {
+    color: #34d399;
+}
+
+.waiter-warning {
+    margin-bottom: 16px;
+    padding: 12px;
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    border-radius: var(--radius-sm);
+    color: #fbbf24;
+    background: rgba(245, 158, 11, 0.08);
+}
+
+
 /* =========================================================
    RESPONSIVE — TABLET
    Hasta 1000px
